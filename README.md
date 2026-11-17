@@ -19,7 +19,7 @@ This repo contains most of the work for my bachelor thesis about deterministic s
 - [llm-notes/](llm-notes/): notes written by AI agents (Amp), recording the author's decisions, reading and experiment results. See its README.
   - [reading.md](llm-notes/reading.md): Zotero triage (essential, cite only, skip) and missing sources
   - [design.md](llm-notes/design.md): design decisions and their reasons
-  - [criteria-v0.md](llm-notes/criteria-v0.md): evaluation criteria v0, from Wilson and Luo et al.
+  - [criteria-v1.md](llm-notes/criteria-v1.md): evaluation criteria v1 draft (v0 is in git history)
   - [findings.md](llm-notes/findings.md): experiment results, basic-cli facts, prior art, Zulip feedback
   - [basic-cli.md](llm-notes/basic-cli.md): basic-cli's platform structure
   - [open-questions.md](llm-notes/open-questions.md)
