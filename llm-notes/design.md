@@ -32,12 +32,15 @@ State as of 2026-11-05. The reasons come from discussion and the experiments in
   ship a prebuilt host that can't be swapped. Pin one basic-cli revision for platform, real host
   and glue.
 
-## Selecting the platform (decided 2026-11-05)
+## Selecting the platform (decided 2026-11-05, direction changed 2026-11-17)
 
-The app and its packages declare **basic-cli-dst**. The plain build runs in the sim. The real
-build replaces the platform for the whole dependency graph:
-`roc build --replace-dep <basic-cli-dst> <upstream basic-cli>`. Evidence:
+The app and its packages declare **upstream basic-cli**, so the plain build is the real one. The
+sim build replaces the platform for the whole dependency graph:
+`roc build --replace-dep <upstream basic-cli> <basic-cli-dst>`. The app's source never changes,
+and the subset is still checked at compile time, in the sim build. Evidence:
 `experiments/platform-compatibility` and `experiments/subset-link` in [findings.md](findings.md).
+These tested the other direction (basic-cli-dst → upstream, the decision of 2026-11-05);
+upstream → basic-cli-dst is the same flag but not tested yet.
 
 Roc picks a platform's host by target (`targets/<target>/libhost.a`), not by mode. On one
 target, "one platform with a real and a sim host" therefore means one of two things:
@@ -154,10 +157,9 @@ subset only. Then run the unchanged app in the sim.
   differential test (sim and upstream give the same stdout, exit codes and error tags) says the
   sim behaves like basic-cli and belongs to the evaluation of the simulated TCP. Both use the
   same builds, but either can fail without the other.
-- **The app's header names basic-cli-dst from the first line of code.** Until the subset is
-  fixed, basic-cli-dst is an untrimmed copy of the pinned upstream platform, and builds use
-  `--replace-dep` to upstream as usual. Trimming it later only deletes, so the app's source,
-  header included, never changes.
+- **The app's header names upstream basic-cli (changed 2026-11-17).** basic-cli-dst only has to
+  exist for the sim build, so it is created when the subset is fixed, not before. The app's
+  source, header included, never changes.
 - **Safeguard once the sim exists: keep running on upstream.** Every later version of the KV app
   is also built with `--replace-dep` and run on upstream basic-cli. This is discipline, not
   proof: it catches changes that only make sense because of the sim, i.e. the co-design that
@@ -218,6 +220,17 @@ subset only. Then run the unchanged app in the sim.
 - **App-specific, plugged in from outside:** `kv-sim --seed N --trace | kv-checker`. The trace is
   JSON lines of every effect and stdout line. The KV checker checks linearizability of client
   histories; nodes print state lines (term, role) for invariants such as one leader per term.
+- **Linearizability checker: Porcupine first (decided 2026-11-18).** `kv-checker` is a small Go
+  adapter that reads the trace and hands the client operations to
+  [Porcupine](https://github.com/anishathalye/porcupine) (QAWX9IU2), partitioned by key, with
+  call and return times from the sim's virtual clock and no timeout, so the verdict depends only
+  on the trace. Operations with an unknown outcome get a return time of ∞, as in etcd's
+  robustness tests. Knossos (JVM start per seed, much slower) and Elle (transactions) don't fit.
+  **If there's time**, the author writes his own checker to learn the algorithm (Herlihy & Wing,
+  Wing & Gong) and runs it against Porcupine on the same traces as a differential check.
+  Porcupine stays the one the evaluation relies on. Open first: where client timestamps come
+  from (KV clients as sim nodes or in the host, [open-questions.md](open-questions.md)).
+  Research: thread T-01a1ee2d-5420-713b-b897-325307d8d046.
 - **Overnight:** one process per seed (isolates crashes), with only failing seeds recorded:
   `seq 1 N | parallel -j16 '... || echo {} >> failing-seeds.txt'`. A seed *is* the
   recording; replay with `--seed N --trace`.
