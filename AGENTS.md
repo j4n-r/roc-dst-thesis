@@ -11,3 +11,9 @@
 - Check these local sources before searching elsewhere for platform or language details.
 - The experiments pin their own revisions (`--rev`, `--glue-rev` in each `check.py`), so the
   submodule commits are for reading, not what the experiments build against.
+
+# Project code
+
+- `project/` holds the thesis author's hand-written Roc code (`project/KV-Store/`). Before
+  answering questions about it or about Roc, read `project/AGENTS.md`: it covers how to help,
+  commands, where to look up Roc, TigerStyle, and the design.
