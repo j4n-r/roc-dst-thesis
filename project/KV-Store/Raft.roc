@@ -11,8 +11,19 @@ Raft := [].{
 	LogIndex := U64.{
 		is_eq : _
 		is_lt = |LogIndex.(a), LogIndex.(b)| a < b
+		is_gt = |LogIndex.(a), LogIndex.(b)| a > b
+
 		to_U64 = |LogIndex.(a)| a
-		plus = |LogIndex.(a), offset| LogIndex.(a + offset)
+
+		plus : LogIndex, LogIndex -> LogIndex
+		plus = |LogIndex.(a), LogIndex.(offset)| LogIndex.(a + offset)
+		minus : LogIndex, LogIndex -> LogIndex
+		minus = |LogIndex.(a), LogIndex.(offset)| LogIndex.(a - offset)
+
+		min : LogIndex, LogIndex -> LogIndex
+		min = |LogIndex.(a), LogIndex.(b)| if (a > b) LogIndex.(b) else LogIndex.(a)
+		max : LogIndex, LogIndex -> LogIndex
+		max = |LogIndex.(a), LogIndex.(b)| if (a < b) LogIndex.(b) else LogIndex.(a)
 	}
 
 	NodeId := U64.{
@@ -20,7 +31,7 @@ Raft := [].{
 		to_U64 = |Term.(a)| a
 	}
 
-	CommitIndex : [NothingComitted, Committed(LogIndex)]
+	CommitIndex : [NothingCommitted, Committed(LogIndex)]
 	Node := {
 		# persistent state on all servers
 		term_current : Term,
@@ -29,7 +40,7 @@ Raft := [].{
 		log : List(LogEntry),
 
 		# volatile state on all servers
-		comitted_index : CommitIndex, # highest log entry index known to be commited
+		committed_index : CommitIndex, # highest log entry index known to be commited
 		applied_last : LogIndex, # highest log entry applied to the state machine
 
 		# volatile state on leaders (reinitialized after election)
@@ -41,7 +52,7 @@ Raft := [].{
 
 		new : () -> Node
 		new = || {
-			{ term_current: Term.(0), comitted_index: NothingComitted, applied_last: LogIndex.(0), log: [] }
+			{ term_current: Term.(0), committed_index: NothingCommitted, applied_last: LogIndex.(0), log: [] }
 		}
 	}
 
@@ -60,7 +71,7 @@ Raft := [].{
 		id_leader : NodeId,
 		log_previous_entry : LogRequestPreviousEntry,
 		log_entries : List(LogEntry),
-		index_committed_leader : LogIndex,
+		index_committed_leader : CommitIndex,
 	}
 
 	AppendEntriesReply : {
@@ -85,15 +96,15 @@ Raft := [].{
 	Reply : [AppendEntriesReply(AppendEntriesReply), VoteReply(VoteReply)]
 
 	## Check if we should append new entries
-	## Returns: The LogIndex the append should start
-	should_append_new_entries : List(LogEntry), LogRequestPreviousEntry -> Try(LogIndex, [PreviousEntryMismatch])
-	should_append_new_entries = |log, log_previous_entry| match log_previous_entry {
+	## Returns: log_previous_entry
+	check_append_new_entries : List(LogEntry), LogRequestPreviousEntry -> Try(LogIndex, [PreviousEntryMismatch])
+	check_append_new_entries = |log, log_previous_entry| match log_previous_entry {
 		LogStart => Ok(LogIndex.(0)) # we start with an empty Log not a dummy entry
 		PreviousEntry(request_previous_entry) => {
 			match log.get(request_previous_entry.index.to_U64()) {
 				Ok(log_entry) => {
 					if log_entry.term == request_previous_entry.term {
-						Ok(request_previous_entry.index + 1) # advance one to get the position of where the entries should start
+						Ok(request_previous_entry.index) # advance one to get the position of where the entries should start
 					} else {
 						Err(PreviousEntryMismatch)
 					}
@@ -104,8 +115,8 @@ Raft := [].{
 	}
 
 	add_entries : List(LogEntry), LogIndex, List(LogEntry) -> List(LogEntry)
-	add_entries = |node_log, append_from, incoming| {
-		start = append_from.to_U64()
+	add_entries = |node_log, prev_log_entry, incoming| {
+		start = prev_log_entry.to_U64() + 1
 
 		# check up until when the log matches after the log_previous_index
 		matched = incoming.fold_until(
@@ -132,6 +143,47 @@ Raft := [].{
 		}
 	}
 
+	# TODO: fix this be sure to get the invariants right
+	# what cant actually happen and what is impossible/ not allowed
+	advance_commit_index : Node, U64, CommitIndex, LogIndex -> CommitIndex
+	advance_commit_index = |node, log_batch_count, leader_commit_index, leader_prev_log_index| {
+		match node.committed_index {
+			Committed(node_index) => {
+				match leader_commit_index {
+					Committed(leader_index) => {
+						if leader_index > node_index {
+							leader_max_index = LogIndex.min(leader_index, leader_prev_log_index + LogIndex.(log_batch_count))
+							# the leader index only if the nodes one is smaller
+							Committed(LogIndex.max(node_index, leader_max_index))
+						} else {
+							node.committed_index
+						}
+					}
+					# Note has already committed stuff leader not, so the leader commit_index is not bigger then the nodes
+					NothingCommitted => {
+						node.committed_index
+					}
+				}
+			}
+			NothingCommitted => {
+				match leader_commit_index {
+					# Leader index is bigger then the ndoes one
+					Committed(leader_index) => {
+						Committed(LogIndex.min(leader_index, leader_prev_log_index))
+					}
+					NothingCommitted => {
+						if log_batch_count > 0 {
+							# The leader log is empty so we just take the last index of the incoming entries
+							Committed(LogIndex.(log_batch_count) - LogIndex.(1))
+						} else {
+							NothingCommitted
+						}
+					}
+				}
+			}
+		}
+	}
+
 	process_request : Node, Request -> (Node, Reply)
 	process_request = |node, request| {
 		match request {
@@ -141,12 +193,18 @@ Raft := [].{
 				} else {
 					# update node term
 					node_updated = if (req.term_leader > node.term_current) { ..node, term_current: req.term_leader } else node
-					match should_append_new_entries(node_updated.log, req.log_previous_entry) {
+					match check_append_new_entries(node_updated.log, req.log_previous_entry) {
 						# update/append entries
 						Ok(request_previous_log_index) => {
 							node_log_new = add_entries(node_updated.log, request_previous_log_index, req.log_entries)
+							committed_index_new = advance_commit_index(
+								node,
+								req.log_entries.len(),
+								req.index_committed_leader,
+								request_previous_log_index,
+							)
 							(
-								{ ..node_updated, log: node_log_new },
+								{ ..node_updated, log: node_log_new, committed_index: committed_index_new },
 								AppendEntriesReply({ term_current: node_updated.term_current, log_prev_matched: True }),
 							)
 						}
@@ -161,3 +219,6 @@ Raft := [].{
 		}
 	}
 }
+
+assert : Bool, Str -> {}
+assert = |ok, message| if (ok) {} else crash message
