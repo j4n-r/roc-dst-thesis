@@ -65,14 +65,22 @@ append_entries_cases = [
 		description: "Reply false if log doesn’t contain an entry at prevLogIndex (§5.3)",
 		node: node,
 		node_expected: { ..node, term_current: Term.(1) },
-		request: { ..append_entries_request, term_leader: Term.(1), log_previous_entry: PreviousEntry({ index: LogIndex.(1), term: Term.(1) }) },
+		request: {
+			..append_entries_request,
+			term_leader: Term.(1),
+			log_previous_entry: PreviousEntry({ index: LogIndex.(1), term: Term.(1) }),
+		},
 		reply_expected: { term_current: Term.(1), log_prev_matched: False },
 	},
 	{
 		description: "Log found at prevLogIndex, no new log entries, nothing commited",
 		node: { ..node, term_current: Term.(1), log: [{ term: Term.(1), command: Put }] },
 		node_expected: { ..node, term_current: Term.(1), log: [{ term: Term.(1), command: Put }] },
-		request: { ..append_entries_request, term_leader: Term.(1), log_previous_entry: PreviousEntry({ index: LogIndex.(0), term: Term.(1) }) },
+		request: {
+			..append_entries_request,
+			term_leader: Term.(1),
+			log_previous_entry: PreviousEntry({ index: LogIndex.(0), term: Term.(1) }),
+		},
 		reply_expected: { term_current: Term.(1), log_prev_matched: True },
 	},
 	{
@@ -81,12 +89,17 @@ append_entries_cases = [
 		node_expected: {
 			..node,
 			term_current: Term.(1),
-			committed_index: Committed(LogIndex.(1)),
-			log: [{ term: Term.(1), command: Put }, { term: Term.(1), command: Get }, { term: Term.(1), command: Delete }],
+			committed_index: Committed(LogIndex.(0)),
+			log: [
+				{ term: Term.(1), command: Put },
+				{ term: Term.(1), command: Get },
+				{ term: Term.(1), command: Delete },
+			],
 		},
 		request: {
 			..append_entries_request,
 			term_leader: Term.(1),
+			index_committed_leader: Committed(LogIndex.(0)),
 			log_previous_entry: PreviousEntry({ index: LogIndex.(0), term: Term.(1) }),
 			log_entries: [{ term: Term.(1), command: Get }, { term: Term.(1), command: Delete }],
 		},
@@ -102,7 +115,7 @@ append_entries_cases = [
 		node_expected: {
 			..node,
 			term_current: Term.(1),
-			committed_index: Committed(LogIndex.(0)),
+			committed_index: NothingCommitted,
 			log: [{ term: Term.(1), command: Put }, { term: Term.(1), command: Get }, { term: Term.(1), command: Delete }],
 		},
 		request: {
@@ -125,7 +138,7 @@ append_entries_cases = [
 		request: {
 			..append_entries_request,
 			term_leader: Term.(2),
-
+			index_committed_leader: Committed(LogIndex.(0)),
 			log_previous_entry: PreviousEntry({ index: LogIndex.(0), term: Term.(1) }),
 			log_entries: [{ term: Term.(2), command: Get }],
 		},
@@ -152,17 +165,58 @@ append_entries_cases = [
 		node_expected: { ..node, committed_index: NothingCommitted },
 		request: {
 			..append_entries_request,
+			term_leader: Term.(0),
 			index_committed_leader: NothingCommitted,
 			log_previous_entry: LogStart,
 			log_entries: [],
 		},
-		reply_expected: { term_current: Term.(0), log_prev_matched: False },
+		reply_expected: { term_current: Term.(0), log_prev_matched: True },
 	},
-	# },
-	# {
-	#  description: "Node: NothingCommitted: Leader: Committed, AppendEntries: Log empty" ,
-	# },
-
+	{
+		description: "Leader sends duplicate log",
+		node: {
+			..node,
+			term_current: Term.(1),
+			committed_index: Committed(LogIndex.(0)),
+			log: [{ term: Term.(1), command: Put }],
+		},
+		node_expected: {
+			..node,
+			term_current: Term.(1),
+			committed_index: Committed(LogIndex.(0)),
+			log: [{ term: Term.(1), command: Put }],
+		},
+		request: {
+			..append_entries_request,
+			index_committed_leader: Committed(LogIndex.(0)),
+			log_previous_entry: LogStart,
+			log_entries: [{ term: Term.(1), command: Put }],
+		},
+		reply_expected: { term_current: Term.(1), log_prev_matched: False },
+	},
+	{
+		description: "Leader sends conflicting log entry with LogStart",
+		node: {
+			..node,
+			term_current: Term.(1),
+			committed_index: NothingCommitted,
+			log: [{ term: Term.(1), command: Put }],
+		},
+		node_expected: {
+			..node,
+			term_current: Term.(2),
+			committed_index: NothingCommitted,
+			log: [{ term: Term.(2), command: Get }],
+		},
+		request: {
+			..append_entries_request,
+			term_leader: Term.(2),
+			index_committed_leader: NothingCommitted,
+			log_previous_entry: LogStart,
+			log_entries: [{ term: Term.(2), command: Get }],
+		},
+		reply_expected: { term_current: Term.(2), log_prev_matched: True },
+	},
 ]
 
 run_raft_tests : () -> List(Result)

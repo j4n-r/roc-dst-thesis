@@ -28,7 +28,7 @@ Raft := [].{
 
 	NodeId := U64.{
 		is_eq : _
-		to_U64 = |Term.(a)| a
+		to_U64 = |NodeId.(a)| a
 	}
 
 	CommitIndex : [NothingCommitted, Committed(LogIndex)]
@@ -37,6 +37,7 @@ Raft := [].{
 		term_current : Term,
 		voted_for ?: NodeId,
 		# TODO: Rework this invariant
+		# Log : [LogStart, List(LogEntry)]
 		log : List(LogEntry),
 
 		# volatile state on all servers
@@ -83,7 +84,7 @@ Raft := [].{
 		term_candidate : Term,
 		id_candidate : NodeId,
 		log_index_last : LogIndex,
-		log_term_last : LogIndex,
+		log_term_last : Term,
 	}
 
 	VoteReply : {
@@ -99,12 +100,18 @@ Raft := [].{
 	## Returns: log_previous_entry
 	check_append_new_entries : List(LogEntry), LogRequestPreviousEntry -> Try(LogIndex, [PreviousEntryMismatch])
 	check_append_new_entries = |log, log_previous_entry| match log_previous_entry {
-		LogStart => Ok(LogIndex.(0)) # we start with an empty Log not a dummy entry
+		# NOTE: maybe introduce smth like LogStart also for this?
+		# But I think it adds an unecessary match but idk
+		LogStart => if log.len() == 0 {
+			Ok(LogIndex.(0))
+		} else {
+			Err(PreviousEntryMismatch)
+		}
 		PreviousEntry(request_previous_entry) => {
 			match log.get(request_previous_entry.index.to_U64()) {
 				Ok(log_entry) => {
 					if log_entry.term == request_previous_entry.term {
-						Ok(request_previous_entry.index) # advance one to get the position of where the entries should start
+						Ok(request_previous_entry.index + LogIndex.(1)) # advance one to get the position of where the entries should start
 					} else {
 						Err(PreviousEntryMismatch)
 					}
@@ -116,7 +123,7 @@ Raft := [].{
 
 	add_entries : List(LogEntry), LogIndex, List(LogEntry) -> List(LogEntry)
 	add_entries = |node_log, prev_log_entry, incoming| {
-		start = prev_log_entry.to_U64() + 1
+		start = prev_log_entry.to_U64()
 
 		# check up until when the log matches after the log_previous_index
 		matched = incoming.fold_until(
@@ -154,7 +161,10 @@ Raft := [].{
 						if leader_index > node_index {
 							leader_max_index = LogIndex.min(leader_index, leader_prev_log_index + LogIndex.(log_batch_count))
 							# the leader index only if the nodes one is smaller
-							Committed(LogIndex.max(node_index, leader_max_index))
+							commit_index = LogIndex.max(node_index, leader_max_index)
+							assert(commit_index.to_U64() <= node.log.len(), "commit index is higher then the log len")
+							assert(commit_index.to_U64() <= leader_index.to_U64(), "commit index is higher then the leaders")
+							Committed(commit_index)
 						} else {
 							node.committed_index
 						}
@@ -169,15 +179,12 @@ Raft := [].{
 				match leader_commit_index {
 					# Leader index is bigger then the ndoes one
 					Committed(leader_index) => {
-						Committed(LogIndex.min(leader_index, leader_prev_log_index))
+						commit_index = LogIndex.min(leader_index, leader_prev_log_index)
+						assert(commit_index.to_U64() <= node.log.len(), "commit index is higher then the log len")
+						Committed(commit_index)
 					}
 					NothingCommitted => {
-						if log_batch_count > 0 {
-							# The leader log is empty so we just take the last index of the incoming entries
-							Committed(LogIndex.(log_batch_count) - LogIndex.(1))
-						} else {
-							NothingCommitted
-						}
+						NothingCommitted
 					}
 				}
 			}
@@ -215,7 +222,7 @@ Raft := [].{
 					}
 				}
 			}
-			VoteRequest(req) => (node, VoteReply({ term_current: node.term_current, vote_granted: False }))
+			VoteRequest(_req) => (node, VoteReply({ term_current: node.term_current, vote_granted: False }))
 		}
 	}
 }
