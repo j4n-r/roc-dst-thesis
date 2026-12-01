@@ -4,6 +4,7 @@ Raft := [].{
 	Term := U64.{
 		is_eq : _
 		is_lt = |Term.(a), Term.(b)| a < b
+		is_lte = |Term.(a), Term.(b)| a <= b
 		is_gt = |Term.(a), Term.(b)| a > b
 		to_U64 = |Term.(a)| a
 	}
@@ -11,7 +12,9 @@ Raft := [].{
 	LogIndex := U64.{
 		is_eq : _
 		is_lt = |LogIndex.(a), LogIndex.(b)| a < b
+		is_lte = |LogIndex.(a), LogIndex.(b)| a <= b
 		is_gt = |LogIndex.(a), LogIndex.(b)| a > b
+		is_gte = |LogIndex.(a), LogIndex.(b)| a >= b
 
 		to_U64 = |LogIndex.(a)| a
 
@@ -22,6 +25,7 @@ Raft := [].{
 		min = |LogIndex.(a), LogIndex.(b)| if (a > b) LogIndex.(b) else LogIndex.(a)
 		max : LogIndex, LogIndex -> LogIndex
 		max = |LogIndex.(a), LogIndex.(b)| if (a < b) LogIndex.(b) else LogIndex.(a)
+
 	}
 
 	NodeId := U64.{
@@ -29,7 +33,16 @@ Raft := [].{
 		to_U64 = |NodeId.(a)| a
 	}
 
-	LogPosition(payload) : [Start, Entry(payload)]
+	LogPosition(payload) := [Start, Entry(payload)].{
+		is_eq : _
+		is_at_most_as_high_as : LogPosition(LogIndex), LogPosition(LogIndex) -> Bool
+		is_at_most_as_high_as = |a, b| match (a, b) {
+			(Start, Start) => True
+			(Start, Entry(_)) => True
+			(Entry(_), Start) => False
+			(Entry(index_a), Entry(index_b)) => if (index_a <= index_b) True else False
+		}
+	}
 	LogPositionTerm : LogPosition({ term : Term, index : LogIndex })
 	Command : [Get, Put, Delete]
 
@@ -320,7 +333,7 @@ Raft := [].{
 
 	process_request : Node, Request -> (Node, Reply)
 	process_request = |node, request| {
-		match request {
+		(node_new, reply) = match request {
 			AppendEntriesRequest(req) => {
 				if req.term_leader < node.term {
 					(node, AppendEntriesReply({ term: node.term, log_prev_matched: False }))
@@ -370,7 +383,24 @@ Raft := [].{
 			}
 			VoteRequest(_req) => (node, VoteReply({ term: node.term, vote_granted: False }))
 		}
+		assert_step({ node_old: node, node_new })
+		(node_new, reply)
 	}
+}
+
+assert_step : { node_old : Node, node_new : Node } -> {}
+assert_step = |{ node_old, node_new }| {
+	debug_str = "\nnode_old: ${Str.inspect(node_old)}\nnode_new: ${Str.inspect(node_new)}\n"
+	assert(
+		node_old.committed_last.is_at_most_as_high_as(node_new.committed_last),
+		"The new node has a higher commit index then the old one${debug_str}",
+	)
+	index_of_the_last_log_entry = LogIndex.(if (node_new.log.len() == 0) 0 else node_new.log.len() - 1)
+	assert(
+		node_new.committed_last.is_at_most_as_high_as(Entry(index_of_the_last_log_entry)),
+		"The committed index is higher then the log length${debug_str}",
+	)
+	assert(node_old.term <= node_new.term, "Old term is higher then then the new one${debug_str}")
 }
 
 assert : Bool, Str -> {}
