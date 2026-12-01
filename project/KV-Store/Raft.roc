@@ -113,7 +113,7 @@ Raft := [].{
 	Reply : [AppendEntriesReply(AppendEntriesReply), VoteReply(VoteReply)]
 
 	## Check if we should append new entries
-	## Returns the index of the last committed entry
+	## Returns the index of the leaders previous entry
 	check_append_new_entries : List(LogEntry), LogPositionTerm -> Try(LogPosition(LogIndex), [PreviousEntryMismatch])
 	check_append_new_entries = |log, leader_log_previous_entry| match leader_log_previous_entry {
 		Start => Ok(Start)
@@ -126,7 +126,7 @@ Raft := [].{
 						Err(PreviousEntryMismatch)
 					}
 				}
-				Err(_) => Err(PreviousEntryMismatch) # if the log is empty wait until the leader sends LogStart
+				Err(_) => Err(PreviousEntryMismatch)
 			}
 		}
 	}
@@ -163,38 +163,46 @@ Raft := [].{
 		incoming : List(LogEntry),
 	} -> List(LogEntry)
 	add_entries = |{ node_log, leader_log_previous_entry, incoming }| {
-		# check up until when the log matches after the log_previous_index
-		match leader_log_previous_entry {
-			Start => incoming
+		start_index = match leader_log_previous_entry {
+			Start => 0
 			Entry(leader_previous_entry) => {
-				matched = incoming.fold_until(
-					0,
-					|matched_so_far, entry_new| {
-						# we break at the first non matching entry
-						match node_log.get(leader_previous_entry.to_U64() + 1 + matched_so_far) {
-							Ok(entry_old) => {
-								if entry_old.term == entry_new.term {
-									Continue(matched_so_far + 1)
-								} else {
-									Break(matched_so_far)
-								}
-							}
-							Err(_) => Break(matched_so_far)
-						}
-					},
-				)
-
-				if matched == incoming.len() {
-					node_log
-				} else {
-					node_log
-						.take_first(leader_previous_entry.to_U64() + 1 + matched)
-						.concat(incoming.drop_first(matched))
-				}
+				leader_previous_entry.to_U64() + 1
 			}
+		}
+		matched = incoming.fold_until(
+			0,
+			|matched_so_far, entry_new| {
+				# we break at the first non matching entry
+				match node_log.get(start_index + matched_so_far) {
+					Ok(entry_old) => {
+						if entry_old.term == entry_new.term {
+							Continue(matched_so_far + 1)
+						} else {
+							Break(matched_so_far)
+						}
+					}
+					Err(_) => Break(matched_so_far)
+				}
+			},
+		)
+
+		if matched == incoming.len() {
+			node_log
+		} else {
+			node_log
+				.take_first(start_index + matched)
+				.concat(incoming.drop_first(matched))
 		}
 	}
 
+	expect TestUtils.compare(
+		add_entries({
+			node_log: [{ term: Term.(1), command: Get }, { term: Term.(1), command: Put }],
+			leader_log_previous_entry: Start,
+			incoming: [{ term: Term.(1), command: Get }],
+		}),
+		[{ term: Term.(1), command: Get }, { term: Term.(1), command: Put }],
+	)
 	expect TestUtils.compare(
 		add_entries({
 			node_log: [],
@@ -226,7 +234,7 @@ Raft := [].{
 		match leader_log_previous_entry {
 			Start => {
 				if log_batch_count >= 1 {
-					Entry(LogIndex.(log_batch_count))
+					Entry(LogIndex.(log_batch_count - 1))
 				} else {
 					Start
 				}
@@ -238,7 +246,7 @@ Raft := [].{
 	}
 
 	expect TestUtils.compare(get_last_new_entry_index(Start, 0), Start)
-	expect TestUtils.compare(get_last_new_entry_index(Start, 2), Entry(LogIndex.(2)))
+	expect TestUtils.compare(get_last_new_entry_index(Start, 2), Entry(LogIndex.(1)))
 	expect TestUtils.compare(get_last_new_entry_index(Entry(LogIndex.(2)), 0), Entry(LogIndex.(2)))
 	expect TestUtils.compare(get_last_new_entry_index(Entry(LogIndex.(2)), 2), Entry(LogIndex.(4)))
 
@@ -253,14 +261,13 @@ Raft := [].{
 			Entry(node_index) => {
 				match leader_commit_index {
 					Entry(leader_index) => {
-						if leader_index > node_index {
-							commit_index = LogIndex.min(leader_index, index_last_new_entry)
-							Entry(commit_index)
-						} else {
-							node_committed_last
-						}
+						commit_index = LogIndex.max(
+							node_index,
+							LogIndex.min(leader_index, index_last_new_entry),
+						)
+						Entry(commit_index)
 					}
-					# Note has already committed stuff leader not,
+					# Note has already committed entries leader not,
 					# so the leader commit_index is not bigger then the nodes
 					Start => {
 						node_committed_last
@@ -330,6 +337,14 @@ Raft := [].{
 		}),
 		Entry(LogIndex.(5)),
 	)
+	expect TestUtils.compare(
+		advance_commit_index({
+			node_committed_last: Entry(LogIndex.(2)),
+			index_last_new_entry: LogIndex.(0),
+			leader_commit_index: Entry(LogIndex.(5)),
+		}),
+		Entry(LogIndex.(2)),
+	)
 
 	process_request : Node, Request -> (Node, Reply)
 	process_request = |node, request| {
@@ -338,7 +353,7 @@ Raft := [].{
 				if req.term_leader < node.term {
 					(node, AppendEntriesReply({ term: node.term, log_prev_matched: False }))
 				} else {
-					# update node ter@m
+					# update node term
 					node_updated = if (req.term_leader > node.term) { ..node, term: req.term_leader } else node
 					# check if and where we have to add entries
 					match check_append_new_entries(node_updated.log, req.leader_log_previous_entry) {
@@ -391,16 +406,34 @@ Raft := [].{
 assert_step : { node_old : Node, node_new : Node } -> {}
 assert_step = |{ node_old, node_new }| {
 	debug_str = "\nnode_old: ${Str.inspect(node_old)}\nnode_new: ${Str.inspect(node_new)}\n"
+
 	assert(
 		node_old.committed_last.is_at_most_as_high_as(node_new.committed_last),
-		"The new node has a higher commit index then the old one${debug_str}",
+		"The old node has a higher commit index then the new one${debug_str}",
 	)
-	index_of_the_last_log_entry = LogIndex.(if (node_new.log.len() == 0) 0 else node_new.log.len() - 1)
+
+	last_log_entry = if node_new.log.is_empty() {
+		Start
+	} else {
+		Entry(LogIndex.(node_new.log.len() - 1))
+	}
 	assert(
-		node_new.committed_last.is_at_most_as_high_as(Entry(index_of_the_last_log_entry)),
+		node_new.committed_last.is_at_most_as_high_as(last_log_entry),
 		"The committed index is higher then the log length${debug_str}",
 	)
+
 	assert(node_old.term <= node_new.term, "Old term is higher then then the new one${debug_str}")
+
+	get_committed_logs = |commit_index, log| match commit_index {
+		Start => []
+		Entry(index) => {
+			log.sublist({ start: 0, len: index.to_U64() + 1 })
+		}
+	}
+	logs_committed_old = get_committed_logs(node_old.committed_last, node_old.log)
+	# we use the committed_index of the old node here since it cannot have the newly committed ones
+	logs_committed_new = get_committed_logs(node_old.committed_last, node_new.log)
+	assert(logs_committed_old == logs_committed_new, "The committed logs changed${debug_str}")
 }
 
 assert : Bool, Str -> {}
