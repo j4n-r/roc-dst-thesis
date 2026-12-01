@@ -1,8 +1,9 @@
 TestUtils := [].{
-	check = |received, expected| {
+	compare = |received, expected| {
 		equal = received == expected
 		if !equal {
-			dbg { expected, received }
+			dbg "expected: ${Str.inspect(expected)}"
+			dbg "received: ${Str.inspect(received)}"
 		}
 		equal
 	}
