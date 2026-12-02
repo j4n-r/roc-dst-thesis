@@ -6,7 +6,15 @@ Raft := [].{
 		is_lt = |Term.(a), Term.(b)| a < b
 		is_lte = |Term.(a), Term.(b)| a <= b
 		is_gt = |Term.(a), Term.(b)| a > b
+		is_gte = |Term.(a), Term.(b)| a >= b
 		to_U64 = |Term.(a)| a
+		order_relative_to : Term, Term -> [Before, Same, After]
+		order_relative_to = |Term.(a), Term.(b)| a.order_relative_to(b)
+
+		expect Term.(1).order_relative_to(Term.(2)) == Before
+		expect Term.(1).order_relative_to(Term.(1)) == Same
+		expect Term.(2).order_relative_to(Term.(1)) == After
+
 	}
 
 	LogIndex := U64.{
@@ -99,8 +107,7 @@ Raft := [].{
 	VoteRequest : {
 		term_candidate : Term,
 		id_candidate : NodeId,
-		log_index_last : LogIndex,
-		log_term_last : Term,
+		log_entry_last : LogPositionTerm,
 	}
 
 	VoteReply : {
@@ -111,6 +118,14 @@ Raft := [].{
 	Request : [AppendEntriesRequest(AppendEntriesRequest), VoteRequest(VoteRequest)]
 
 	Reply : [AppendEntriesReply(AppendEntriesReply), VoteReply(VoteReply)]
+
+	get_last_entry : List(LogEntry) -> LogPositionTerm
+	get_last_entry = |log| {
+		match log.last() {
+			Ok(entry) => Entry({ term: entry.term, index: LogIndex.(log.len() - 1) })
+			Err(ListWasEmpty) => Start
+		}
+	}
 
 	## Check if we should append new entries
 	## Returns the index of the leaders previous entry
@@ -346,6 +361,88 @@ Raft := [].{
 		Entry(LogIndex.(2)),
 	)
 
+	candidate_log_is_at_least_up_to_date : {
+		last_log_entry_follower : LogPositionTerm,
+		last_log_entry_candidate : LogPositionTerm,
+	} -> Bool
+	candidate_log_is_at_least_up_to_date = |{ last_log_entry_follower, last_log_entry_candidate }| {
+		match (last_log_entry_follower, last_log_entry_candidate) {
+			(Start, _) => True
+			(Entry(_), Start) => False
+			(Entry(entry_follower), Entry(entry_candidate)) => {
+				match entry_follower.term.order_relative_to(entry_candidate.term) {
+					Before => True
+					Same => entry_candidate.index >= entry_follower.index
+					After => False
+				}
+			}
+		}
+	}
+
+	expect TestUtils.compare(
+		candidate_log_is_at_least_up_to_date({
+			last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(0) }),
+			last_log_entry_candidate: Start,
+		}),
+		False,
+	)
+	expect TestUtils.compare(
+		candidate_log_is_at_least_up_to_date({
+			last_log_entry_follower: Start,
+			last_log_entry_candidate: Start,
+		}),
+		True,
+	)
+	expect TestUtils.compare(
+		candidate_log_is_at_least_up_to_date({
+			last_log_entry_follower: Start,
+			last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(0) }),
+		}),
+		True,
+	)
+	expect TestUtils.compare(
+		candidate_log_is_at_least_up_to_date({
+			last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(1) }),
+			last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(1) }),
+		}),
+		True,
+	)
+	expect TestUtils.compare(
+		candidate_log_is_at_least_up_to_date({
+			last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(1) }),
+			last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(0) }),
+		}),
+		False,
+	)
+	expect TestUtils.compare(
+		candidate_log_is_at_least_up_to_date({
+			last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(1) }),
+			last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(2) }),
+		}),
+		True,
+	)
+	expect TestUtils.compare(
+		candidate_log_is_at_least_up_to_date({
+			last_log_entry_follower: Entry({ term: Term.(2), index: LogIndex.(0) }),
+			last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(0) }),
+		}),
+		False,
+	)
+	expect TestUtils.compare(
+		candidate_log_is_at_least_up_to_date({
+			last_log_entry_follower: Entry({ term: Term.(2), index: LogIndex.(0) }),
+			last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(1) }),
+		}),
+		False,
+	)
+	expect TestUtils.compare(
+		candidate_log_is_at_least_up_to_date({
+			last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(2) }),
+			last_log_entry_candidate: Entry({ term: Term.(2), index: LogIndex.(1) }),
+		}),
+		True,
+	)
+
 	process_request : Node, Request -> (Node, Reply)
 	process_request = |node, request| {
 		(node_new, reply) = match request {
@@ -396,7 +493,18 @@ Raft := [].{
 					}
 				}
 			}
-			VoteRequest(_req) => (node, VoteReply({ term: node.term, vote_granted: False }))
+			VoteRequest(req) => {
+				if req.term_candidate < node.term {
+					(node, VoteReply({ term: node.term, vote_granted: False }))
+				} else {
+					node_log_last_entry = get_last_entry(node.log)
+					candidate_is_up_to_date = candidate_log_is_at_least_up_to_date({
+						last_log_entry_follower: node_log_last_entry,
+						last_log_entry_candidate: req.log_entry_last,
+					})
+					(node, VoteReply({ term: node.term, vote_granted: candidate_is_up_to_date }))
+				}
+			}
 		}
 		assert_step({ node_old: node, node_new })
 		(node_new, reply)
