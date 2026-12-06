@@ -2,7 +2,7 @@
 
 Deterministic simulation testing is hard and puts a lot of constraints on your applications design and code.
 Rocs platfrom model provides a native boundary to decouple non determinism from the application.
-This thesis explores that boundary and how it might help writing a deterministic simulator for your applications or a general even one.
+This thesis explores that boundary and how it might help writing a deterministic simulator for your applications or even a general one.
 
 All of the projects code is written by myself, excluding the experiments. Not because I hate LLMs but because I think it is valuable in this context to do so.
 I need to defend this thesis and its project so I should know whats written in it and more importantly why it was written.
