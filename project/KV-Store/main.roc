@@ -2,7 +2,7 @@ app [main!] { pf: platform "https://github.com/roc-lang/basic-cli/releases/downl
 
 import Raft
 
-main! = |raw_args| {
+main! = |_raw_args| {
 	Ok({})
 	# args = raw_args.map(Str.inspect)
 	#

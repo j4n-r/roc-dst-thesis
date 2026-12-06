@@ -7,7 +7,7 @@ Raft := [].{
 		is_lte = |Term.(a), Term.(b)| a <= b
 		is_gt = |Term.(a), Term.(b)| a > b
 		is_gte = |Term.(a), Term.(b)| a >= b
-		to_U64 = |Term.(a)| a
+		to_u64 = |Term.(a)| a
 		order_relative_to : Term, Term -> [Before, Same, After]
 		order_relative_to = |Term.(a), Term.(b)| a.order_relative_to(b)
 
@@ -17,6 +17,8 @@ Raft := [].{
 
 	}
 
+	## Represents the log index across notes, so LogIndex.(2) should be the third log on all nodes
+	## which points to the actual log entry that the nodes thinks is the correct third one in the log
 	LogIndex := U64.{
 		is_eq : _
 		is_lt = |LogIndex.(a), LogIndex.(b)| a < b
@@ -26,13 +28,102 @@ Raft := [].{
 
 		to_U64 = |LogIndex.(a)| a
 
-		plus : LogIndex, LogIndex -> LogIndex
-		plus = |LogIndex.(a), LogIndex.(offset)| LogIndex.(a + offset)
+		advance_by : LogIndex, U64 -> LogIndex
+		advance_by = |LogIndex.(a), offset| LogIndex.(a + offset)
 
 		min : LogIndex, LogIndex -> LogIndex
 		min = |LogIndex.(a), LogIndex.(b)| if (a > b) LogIndex.(b) else LogIndex.(a)
 		max : LogIndex, LogIndex -> LogIndex
 		max = |LogIndex.(a), LogIndex.(b)| if (a < b) LogIndex.(b) else LogIndex.(a)
+
+	}
+
+	## A list of log entries which is anchored in LogIndex.(0)
+	## Every slice of log entries that does not start with LogIndex.(0) (meaning the actual first
+	## log of the system) should be a List(LogEntry)
+	Log := List(LogEntry).{
+
+		is_eq : _
+
+		get : Log, LogIndex -> Try(LogEntry, [OutOfBounds])
+		get = |Log.(entries), index| {
+			entries.get(index.to_U64())
+		}
+
+		len : Log -> U64
+		len = |Log.(entries)| {
+			entries.len()
+		}
+
+		last_position : Log -> LogPositionTerm
+		last_position = |Log.(entries)| {
+			match entries.last() {
+				Ok(entry) => Entry({ term: entry.term, index: LogIndex.(entries.len() - 1) })
+				Err(ListWasEmpty) => Start
+			}
+		}
+
+		is_empty : Log -> Bool
+		is_empty = |Log.(entries)| {
+			entries.is_empty()
+		}
+
+		take_including : Log, LogPosition(LogIndex) -> Log
+		take_including = |Log.(entries), position| {
+			match position {
+				Start => Log.([])
+				Entry(index) => {
+					assert(index.to_U64() < entries.len(), || "take_including: index is higher then the log len")
+					Log.(entries.sublist({ start: 0, len: index.to_U64() + 1 }))
+				}
+			}
+		}
+
+		take_before : Log, LogIndex -> Log
+		take_before = |Log.(entries), LogIndex.(index)| {
+			assert(
+				index <= entries.len(),
+				|| "take_before: LogIndex(${Str.inspect(index)}) is out of bounds, Log.len(): ${Str.inspect(entries.len())}",
+			)
+			Log.(entries.take_first(index))
+		}
+
+		append_entries : Log, List(LogEntry) -> Log
+		append_entries = |
+			Log.(entries_a),
+			entries_b,
+		| {
+			var $term
+			match entries_a.last() {
+				Ok(entry_a) => {
+					$term = entry_a.term
+				}
+				Err(ListWasEmpty) => {
+					$term = Term.(0)
+				}
+			}
+			for entry in entries_b {
+				assert(
+					entry.term >= $term,
+					|| "Terms of the entries to append are not monotomically increasing.",
+				)
+				$term = entry.term
+			}
+			Log.(entries_a.concat(entries_b))
+		}
+
+		entries_from : Log, LogIndex -> List(LogEntry)
+		entries_from = |Log.(entries), LogIndex.(index)| {
+			assert(index <= entries.len(), || "entries_from: index is higher then the log  len")
+			entries.drop_first(index)
+		}
+		expect Log.([{ term: Term.(1), command: Put }, { term: Term.(2), command: Get }])
+			.entries_from(LogIndex.(1)) == [{ term: Term.(2), command: Get }]
+		expect Log.([{ term: Term.(1), command: Put }, { term: Term.(2), command: Get }])
+			.entries_from(LogIndex.(0)) == [
+			{ term: Term.(1), command: Put },
+			{ term: Term.(2), command: Get },
+		]
 
 	}
 
@@ -50,6 +141,12 @@ Raft := [].{
 			(Entry(_), Start) => False
 			(Entry(index_a), Entry(index_b)) => if (index_a <= index_b) True else False
 		}
+
+		min : LogPosition(LogIndex), LogPosition(LogIndex) -> LogPosition(LogIndex)
+		min = |a, b| if (a.is_at_most_as_high_as(b)) a else b
+
+		max : LogPosition(LogIndex), LogPosition(LogIndex) -> LogPosition(LogIndex)
+		max = |a, b| if (a.is_at_most_as_high_as(b)) b else a
 	}
 	LogPositionTerm : LogPosition({ term : Term, index : LogIndex })
 	Command : [Get, Put, Delete]
@@ -63,7 +160,7 @@ Raft := [].{
 		# persistent state on all servers
 		term : Term,
 		voted_for : [NotVoted, Voted(NodeId)],
-		log : List(LogEntry),
+		log : Log,
 
 		# volatile state on all servers
 		committed_last : LogPosition(LogIndex), # highest log entry index known to be commited
@@ -84,7 +181,7 @@ Raft := [].{
 				term: Term.(0),
 				committed_last: Start,
 				applied_last: Start,
-				log: [],
+				log: Log.([]),
 				role: Follower,
 				voted_for: NotVoted,
 			}
@@ -119,336 +216,12 @@ Raft := [].{
 
 	Reply : [AppendEntriesReply(AppendEntriesReply), VoteReply(VoteReply)]
 
-	get_last_entry : List(LogEntry) -> LogPositionTerm
-	get_last_entry = |log| {
-		match log.last() {
-			Ok(entry) => Entry({ term: entry.term, index: LogIndex.(log.len() - 1) })
-			Err(ListWasEmpty) => Start
-		}
-	}
-
-	## Check if we should append new entries
-	## Returns the index of the leaders previous entry
-	check_append_new_entries : List(LogEntry), LogPositionTerm -> Try(LogPosition(LogIndex), [PreviousEntryMismatch])
-	check_append_new_entries = |log, leader_log_previous_entry| match leader_log_previous_entry {
-		Start => Ok(Start)
-		Entry({ term, index }) => {
-			match log.get(index.to_U64()) {
-				Ok(log_entry) => {
-					if log_entry.term == term {
-						Ok(Entry(index))
-					} else {
-						Err(PreviousEntryMismatch)
-					}
-				}
-				Err(_) => Err(PreviousEntryMismatch)
-			}
-		}
-	}
-	expect TestUtils.compare(
-		check_append_new_entries([{ term: Term.(1), command: Put }], Start),
-		Ok(Start),
-	)
-	expect TestUtils.compare(check_append_new_entries([], Start), Ok(Start))
-	expect TestUtils.compare(
-		check_append_new_entries(
-			[{ term: Term.(1), command: Put }],
-			Entry({ term: Term.(1), index: LogIndex.(0) }),
-		),
-		Ok(Entry(LogIndex.(0))),
-	)
-	expect TestUtils.compare(
-		check_append_new_entries(
-			[{ term: Term.(1), command: Put }],
-			Entry({ term: Term.(1), index: LogIndex.(1) }),
-		),
-		Err(PreviousEntryMismatch),
-	)
-	expect TestUtils.compare(
-		check_append_new_entries(
-			[{ term: Term.(1), command: Put }],
-			Entry({ term: Term.(2), index: LogIndex.(0) }),
-		),
-		Err(PreviousEntryMismatch),
-	)
-
-	add_entries : {
-		node_log : List(LogEntry),
-		leader_log_previous_entry : LogPosition(LogIndex),
-		incoming : List(LogEntry),
-	} -> List(LogEntry)
-	add_entries = |{ node_log, leader_log_previous_entry, incoming }| {
-		start_index = match leader_log_previous_entry {
-			Start => 0
-			Entry(leader_previous_entry) => {
-				leader_previous_entry.to_U64() + 1
-			}
-		}
-		matched = incoming.fold_until(
-			0,
-			|matched_so_far, entry_new| {
-				# we break at the first non matching entry
-				match node_log.get(start_index + matched_so_far) {
-					Ok(entry_old) => {
-						if entry_old.term == entry_new.term {
-							Continue(matched_so_far + 1)
-						} else {
-							Break(matched_so_far)
-						}
-					}
-					Err(_) => Break(matched_so_far)
-				}
-			},
-		)
-
-		if matched == incoming.len() {
-			node_log
-		} else {
-			node_log
-				.take_first(start_index + matched)
-				.concat(incoming.drop_first(matched))
-		}
-	}
-
-	expect TestUtils.compare(
-		add_entries({
-			node_log: [{ term: Term.(1), command: Get }, { term: Term.(1), command: Put }],
-			leader_log_previous_entry: Start,
-			incoming: [{ term: Term.(1), command: Get }],
-		}),
-		[{ term: Term.(1), command: Get }, { term: Term.(1), command: Put }],
-	)
-	expect TestUtils.compare(
-		add_entries({
-			node_log: [],
-			leader_log_previous_entry: Start,
-			incoming: [{ term: Term.(1), command: Get }],
-		}),
-		[{ term: Term.(1), command: Get }],
-	)
-	expect TestUtils.compare(
-		add_entries({
-			node_log: [{ term: Term.(1), command: Get }],
-			leader_log_previous_entry: Entry(LogIndex.(0)),
-			incoming: [{ term: Term.(1), command: Put }],
-		}),
-		[{ term: Term.(1), command: Get }, { term: Term.(1), command: Put }],
-	)
-	expect TestUtils.compare(
-		add_entries({
-			node_log: [],
-			leader_log_previous_entry: Start,
-			incoming: [],
-		}),
-		[],
-	)
-
-	## leaders previous entry + the incoming or if the leader has none yet, just the incoming
-	get_last_new_entry_index : LogPosition(LogIndex), U64 -> LogPosition(LogIndex)
-	get_last_new_entry_index = |leader_log_previous_entry, log_batch_count| {
-		match leader_log_previous_entry {
-			Start => {
-				if log_batch_count >= 1 {
-					Entry(LogIndex.(log_batch_count - 1))
-				} else {
-					Start
-				}
-			}
-			Entry(previous_entry) => {
-				Entry(previous_entry + LogIndex.(log_batch_count))
-			}
-		}
-	}
-
-	expect TestUtils.compare(get_last_new_entry_index(Start, 0), Start)
-	expect TestUtils.compare(get_last_new_entry_index(Start, 2), Entry(LogIndex.(1)))
-	expect TestUtils.compare(get_last_new_entry_index(Entry(LogIndex.(2)), 0), Entry(LogIndex.(2)))
-	expect TestUtils.compare(get_last_new_entry_index(Entry(LogIndex.(2)), 2), Entry(LogIndex.(4)))
-
-	## Returns the new commit index of the node
-	advance_commit_index : {
-		node_committed_last : LogPosition(LogIndex),
-		index_last_new_entry : LogIndex,
-		leader_commit_index : LogPosition(LogIndex),
-	} -> LogPosition(LogIndex)
-	advance_commit_index = |{ node_committed_last, index_last_new_entry, leader_commit_index }| {
-		match node_committed_last {
-			Entry(node_index) => {
-				match leader_commit_index {
-					Entry(leader_index) => {
-						commit_index = LogIndex.max(
-							node_index,
-							LogIndex.min(leader_index, index_last_new_entry),
-						)
-						Entry(commit_index)
-					}
-					# Note has already committed entries leader not,
-					# so the leader commit_index is not bigger then the nodes
-					Start => {
-						node_committed_last
-					}
-				}
-			}
-			Start => {
-				match leader_commit_index {
-					# Leader index is bigger then the ndoes one
-					Entry(leader_index) => {
-						commit_index = LogIndex.min(leader_index, index_last_new_entry)
-						Entry(commit_index)
-					}
-					Start => {
-						Start
-					}
-				}
-			}
-		}
-	}
-
-	expect TestUtils.compare(
-		advance_commit_index({
-			node_committed_last: Start,
-			index_last_new_entry: LogIndex.(100),
-			leader_commit_index: Start,
-		}),
-		Start,
-	)
-	expect TestUtils.compare(
-		advance_commit_index({
-			node_committed_last: Entry(LogIndex.(1)),
-			index_last_new_entry: LogIndex.(100),
-			leader_commit_index: Start,
-		}),
-		Entry(LogIndex.(1)),
-	)
-	expect TestUtils.compare(
-		advance_commit_index({
-			node_committed_last: Entry(LogIndex.(1)),
-			index_last_new_entry: LogIndex.(100),
-			leader_commit_index: Entry(LogIndex.(2)),
-		}),
-		Entry(LogIndex.(2)),
-	)
-	expect TestUtils.compare(
-		advance_commit_index({
-			node_committed_last: Entry(LogIndex.(1)),
-			index_last_new_entry: LogIndex.(5),
-			leader_commit_index: Entry(LogIndex.(100)),
-		}),
-		Entry(LogIndex.(5)),
-	)
-	expect TestUtils.compare(
-		advance_commit_index({
-			node_committed_last: Start,
-			index_last_new_entry: LogIndex.(100),
-			leader_commit_index: Entry(LogIndex.(5)),
-		}),
-		Entry(LogIndex.(5)),
-	)
-	expect TestUtils.compare(
-		advance_commit_index({
-			node_committed_last: Start,
-			index_last_new_entry: LogIndex.(5),
-			leader_commit_index: Entry(LogIndex.(100)),
-		}),
-		Entry(LogIndex.(5)),
-	)
-	expect TestUtils.compare(
-		advance_commit_index({
-			node_committed_last: Entry(LogIndex.(2)),
-			index_last_new_entry: LogIndex.(0),
-			leader_commit_index: Entry(LogIndex.(5)),
-		}),
-		Entry(LogIndex.(2)),
-	)
-
-	candidate_log_is_at_least_up_to_date : {
-		last_log_entry_follower : LogPositionTerm,
-		last_log_entry_candidate : LogPositionTerm,
-	} -> Bool
-	candidate_log_is_at_least_up_to_date = |{ last_log_entry_follower, last_log_entry_candidate }| {
-		match (last_log_entry_follower, last_log_entry_candidate) {
-			(Start, _) => True
-			(Entry(_), Start) => False
-			(Entry(entry_follower), Entry(entry_candidate)) => {
-				match entry_follower.term.order_relative_to(entry_candidate.term) {
-					Before => True
-					Same => entry_candidate.index >= entry_follower.index
-					After => False
-				}
-			}
-		}
-	}
-
-	expect TestUtils.compare(
-		candidate_log_is_at_least_up_to_date({
-			last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(0) }),
-			last_log_entry_candidate: Start,
-		}),
-		False,
-	)
-	expect TestUtils.compare(
-		candidate_log_is_at_least_up_to_date({
-			last_log_entry_follower: Start,
-			last_log_entry_candidate: Start,
-		}),
-		True,
-	)
-	expect TestUtils.compare(
-		candidate_log_is_at_least_up_to_date({
-			last_log_entry_follower: Start,
-			last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(0) }),
-		}),
-		True,
-	)
-	expect TestUtils.compare(
-		candidate_log_is_at_least_up_to_date({
-			last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(1) }),
-			last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(1) }),
-		}),
-		True,
-	)
-	expect TestUtils.compare(
-		candidate_log_is_at_least_up_to_date({
-			last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(1) }),
-			last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(0) }),
-		}),
-		False,
-	)
-	expect TestUtils.compare(
-		candidate_log_is_at_least_up_to_date({
-			last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(1) }),
-			last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(2) }),
-		}),
-		True,
-	)
-	expect TestUtils.compare(
-		candidate_log_is_at_least_up_to_date({
-			last_log_entry_follower: Entry({ term: Term.(2), index: LogIndex.(0) }),
-			last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(0) }),
-		}),
-		False,
-	)
-	expect TestUtils.compare(
-		candidate_log_is_at_least_up_to_date({
-			last_log_entry_follower: Entry({ term: Term.(2), index: LogIndex.(0) }),
-			last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(1) }),
-		}),
-		False,
-	)
-	expect TestUtils.compare(
-		candidate_log_is_at_least_up_to_date({
-			last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(2) }),
-			last_log_entry_candidate: Entry({ term: Term.(2), index: LogIndex.(1) }),
-		}),
-		True,
-	)
-
-	process_request : Node, Request -> (Node, Reply)
+	process_request : Node, Request -> { node_updated : Node, reply : Reply }
 	process_request = |node, request| {
-		(node_new, reply) = match request {
+		result = match request {
 			AppendEntriesRequest(req) => {
 				if req.term_leader < node.term {
-					(node, AppendEntriesReply({ term: node.term, log_prev_matched: False }))
+					{ node_updated: node, reply: AppendEntriesReply({ term: node.term, log_prev_matched: False }) }
 				} else {
 					# update node term
 					node_updated = if (req.term_leader > node.term) { ..node, term: req.term_leader } else node
@@ -462,62 +235,57 @@ Raft := [].{
 								leader_log_previous_entry,
 								incoming: req.log_entries,
 							})
-							# get the new commit index
-							index_committed_new = match get_last_new_entry_index(
+							index_last_new_entry = get_last_new_entry_index(
 								leader_log_previous_entry,
 								req.log_entries.len(),
-							) {
-								Entry(index_last_new_entry) => {
-									advance_commit_index({
-										node_committed_last: node.committed_last,
-										index_last_new_entry,
-										leader_commit_index: req.leader_committed_last,
-									})
-								}
-								Start => node.committed_last
-							}
-							(
-								{
+							)
+							index_committed_new = advance_commit_index({
+								node_committed_last: node_updated.committed_last,
+								index_last_new_entry,
+								leader_commit_index: req.leader_committed_last,
+							})
+							# return new node and the reply
+							{
+								node_updated: {
 									..node_updated,
 									log: node_log_new,
 									committed_last: index_committed_new,
 								},
-								AppendEntriesReply({ term: node_updated.term, log_prev_matched: True }),
-							)
+								reply: AppendEntriesReply({ term: node_updated.term, log_prev_matched: True }),
+							}
 						}
 						# don't append anything
-						Err(PreviousEntryMismatch) => (
+						Err(PreviousEntryMismatch) => {
 							node_updated,
-							AppendEntriesReply({ term: node_updated.term, log_prev_matched: False }),
-						)
+							reply: AppendEntriesReply({ term: node_updated.term, log_prev_matched: False }),
+						}
 					}
 				}
 			}
 			VoteRequest(req) => {
 				if req.term_candidate < node.term {
-					(node, VoteReply({ term: node.term, vote_granted: False }))
+					{ node_updated: node, reply: VoteReply({ term: node.term, vote_granted: False }) }
 				} else {
-					node_log_last_entry = get_last_entry(node.log)
 					candidate_is_up_to_date = candidate_log_is_at_least_up_to_date({
-						last_log_entry_follower: node_log_last_entry,
+						last_log_entry_follower: node.log.last_position(),
 						last_log_entry_candidate: req.log_entry_last,
 					})
-					(node, VoteReply({ term: node.term, vote_granted: candidate_is_up_to_date }))
+					{ node_updated: node, reply: VoteReply({ term: node.term, vote_granted: candidate_is_up_to_date }) }
 				}
 			}
 		}
-		assert_step({ node_old: node, node_new })
-		(node_new, reply)
+		assert_step({ node_old: node, node_new: result.node_updated })
+		result
 	}
 }
 
 assert_step : { node_old : Node, node_new : Node } -> {}
 assert_step = |{ node_old, node_new }| {
-	debug_str = "\nnode_old: ${Str.inspect(node_old)}\nnode_new: ${Str.inspect(node_new)}\n"
+	debug_str = || "\nnode_old: ${Str.inspect(node_old)}\nnode_new: ${Str.inspect(node_new)}\n"
 
 	assert(
 		node_old.committed_last.is_at_most_as_high_as(node_new.committed_last),
-		"The old node has a higher commit index then the new one${debug_str}",
+		|| "The old node has a higher commit index then the new one${debug_str()}",
 	)
 
 	last_log_entry = if node_new.log.is_empty() {
@@ -527,22 +295,307 @@ assert_step = |{ node_old, node_new }| {
 	}
 	assert(
 		node_new.committed_last.is_at_most_as_high_as(last_log_entry),
-		"The committed index is higher then the log length${debug_str}",
+		|| "The committed index is higher then the log length${debug_str()}",
 	)
 
-	assert(node_old.term <= node_new.term, "Old term is higher then then the new one${debug_str}")
+	assert(node_old.term <= node_new.term, || "Old term is higher then then the new one${debug_str()}")
 
-	get_committed_logs = |commit_index, log| match commit_index {
-		Start => []
-		Entry(index) => {
-			log.sublist({ start: 0, len: index.to_U64() + 1 })
-		}
-	}
-	logs_committed_old = get_committed_logs(node_old.committed_last, node_old.log)
+	logs_committed_old = node_old.log.take_including(node_old.committed_last)
 	# we use the committed_index of the old node here since it cannot have the newly committed ones
-	logs_committed_new = get_committed_logs(node_old.committed_last, node_new.log)
-	assert(logs_committed_old == logs_committed_new, "The committed logs changed${debug_str}")
+	logs_committed_new = node_new.log.take_including(node_old.committed_last)
+	assert(logs_committed_old == logs_committed_new, || "The committed logs changed${debug_str()}")
 }
 
-assert : Bool, Str -> {}
-assert = |ok, message| if (ok) {} else crash message
+assert : Bool, (() -> Str) -> {}
+assert = |ok, message| if (ok) {} else crash message()
+
+## Check if we should append new entries
+## Returns the index of the leaders previous entry
+check_append_new_entries : Log, LogPositionTerm -> Try(LogPosition(LogIndex), [PreviousEntryMismatch])
+check_append_new_entries = |log, leader_log_previous_entry| match leader_log_previous_entry {
+	Start => Ok(Start)
+	Entry({ term, index }) => {
+		match log.get(index) {
+			Ok(log_entry) => {
+				if log_entry.term == term {
+					Ok(Entry(index))
+				} else {
+					Err(PreviousEntryMismatch)
+				}
+			}
+			Err(_) => Err(PreviousEntryMismatch)
+		}
+	}
+}
+expect TestUtils.compare(
+	check_append_new_entries(Log.([{ term: Term.(1), command: Put }]), Start),
+	Ok(Start),
+)
+expect TestUtils.compare(check_append_new_entries(Log.([]), Start), Ok(Start))
+expect TestUtils.compare(
+	check_append_new_entries(
+		Log.([{ term: Term.(1), command: Put }]),
+		Entry({ term: Term.(1), index: LogIndex.(0) }),
+	),
+	Ok(Entry(LogIndex.(0))),
+)
+expect TestUtils.compare(
+	check_append_new_entries(
+		Log.([{ term: Term.(1), command: Put }]),
+		Entry({ term: Term.(1), index: LogIndex.(1) }),
+	),
+	Err(PreviousEntryMismatch),
+)
+expect TestUtils.compare(
+	check_append_new_entries(
+		Log.([{ term: Term.(1), command: Put }]),
+		Entry({ term: Term.(2), index: LogIndex.(0) }),
+	),
+	Err(PreviousEntryMismatch),
+)
+
+add_entries : {
+	node_log : Log,
+	leader_log_previous_entry : LogPosition(LogIndex),
+	incoming : List(LogEntry),
+} -> Log
+add_entries = |{ node_log, leader_log_previous_entry, incoming }| {
+	start_index = match leader_log_previous_entry {
+		Start => LogIndex.(0)
+		Entry(leader_previous_entry) => {
+			leader_previous_entry.advance_by(1)
+		}
+	}
+	assert(
+		start_index.to_U64() <= node_log.len(),
+		|| \\Start index: ${Str.inspect(start_index)} is only allowed to be as high as
+			\\ log.len() + 1 , log len: ${Str.inspect(node_log.len())}
+	)
+	matched = incoming.fold_until(
+		0,
+		|matched_so_far, entry_new| {
+			# we break at the first non matching entry
+			match node_log.get(start_index.advance_by(matched_so_far)) {
+				Ok(entry_old) => {
+					if entry_old.term == entry_new.term {
+						Continue(matched_so_far + 1)
+					} else {
+						Break(matched_so_far)
+					}
+				}
+				Err(_) => Break(matched_so_far)
+			}
+		},
+	)
+
+	if matched == incoming.len() {
+		node_log
+	} else {
+		node_log
+			.take_before(start_index.advance_by(matched))
+			.append_entries(incoming.drop_first(matched))
+	}
+}
+
+expect TestUtils.compare(
+	add_entries({
+		node_log: Log.([{ term: Term.(1), command: Get }, { term: Term.(1), command: Put }]),
+		leader_log_previous_entry: Start,
+		incoming: [{ term: Term.(1), command: Get }],
+	}),
+	Log.([{ term: Term.(1), command: Get }, { term: Term.(1), command: Put }]),
+)
+expect TestUtils.compare(
+	add_entries({
+		node_log: Log.([]),
+		leader_log_previous_entry: Start,
+		incoming: [{ term: Term.(1), command: Get }],
+	}),
+	Log.([{ term: Term.(1), command: Get }]),
+)
+expect TestUtils.compare(
+	add_entries({
+		node_log: Log.([{ term: Term.(1), command: Get }]),
+		leader_log_previous_entry: Entry(LogIndex.(0)),
+		incoming: [{ term: Term.(1), command: Put }],
+	}),
+	Log.([{ term: Term.(1), command: Get }, { term: Term.(1), command: Put }]),
+)
+expect TestUtils.compare(
+	add_entries({
+		node_log: Log.([]),
+		leader_log_previous_entry: Start,
+		incoming: [],
+	}),
+	Log.([]),
+)
+
+## leaders previous entry + the incoming or if the leader has none yet, just the incoming
+get_last_new_entry_index : LogPosition(LogIndex), U64 -> LogPosition(LogIndex)
+get_last_new_entry_index = |leader_log_previous_entry, log_batch_count| {
+	match leader_log_previous_entry {
+		Start => {
+			if log_batch_count >= 1 {
+				Entry(LogIndex.(log_batch_count - 1))
+			} else {
+				Start
+			}
+		}
+		Entry(previous_entry) => {
+			Entry(previous_entry.advance_by(log_batch_count))
+		}
+	}
+}
+
+expect TestUtils.compare(get_last_new_entry_index(Start, 0), Start)
+expect TestUtils.compare(get_last_new_entry_index(Start, 2), Entry(LogIndex.(1)))
+expect TestUtils.compare(get_last_new_entry_index(Entry(LogIndex.(2)), 0), Entry(LogIndex.(2)))
+expect TestUtils.compare(get_last_new_entry_index(Entry(LogIndex.(2)), 2), Entry(LogIndex.(4)))
+
+## Returns the new commit index of the node
+advance_commit_index : {
+	node_committed_last : LogPosition(LogIndex),
+	index_last_new_entry : LogPosition(LogIndex),
+	leader_commit_index : LogPosition(LogIndex),
+} -> LogPosition(LogIndex)
+advance_commit_index = |{ node_committed_last, index_last_new_entry, leader_commit_index }| {
+	LogPosition.max(node_committed_last, LogPosition.min(leader_commit_index, index_last_new_entry))
+}
+expect TestUtils.compare(
+	advance_commit_index({
+		node_committed_last: Start,
+		index_last_new_entry: Entry(LogIndex.(100)),
+		leader_commit_index: Start,
+	}),
+	Start,
+)
+expect TestUtils.compare(
+	advance_commit_index({
+		node_committed_last: Entry(LogIndex.(1)),
+		index_last_new_entry: Entry(LogIndex.(100)),
+		leader_commit_index: Start,
+	}),
+	Entry(LogIndex.(1)),
+)
+expect TestUtils.compare(
+	advance_commit_index({
+		node_committed_last: Entry(LogIndex.(1)),
+		index_last_new_entry: Entry(LogIndex.(100)),
+		leader_commit_index: Entry(LogIndex.(2)),
+	}),
+	Entry(LogIndex.(2)),
+)
+expect TestUtils.compare(
+	advance_commit_index({
+		node_committed_last: Entry(LogIndex.(1)),
+		index_last_new_entry: Entry(LogIndex.(5)),
+		leader_commit_index: Entry(LogIndex.(100)),
+	}),
+	Entry(LogIndex.(5)),
+)
+expect TestUtils.compare(
+	advance_commit_index({
+		node_committed_last: Start,
+		index_last_new_entry: Entry(LogIndex.(100)),
+		leader_commit_index: Entry(LogIndex.(5)),
+	}),
+	Entry(LogIndex.(5)),
+)
+expect TestUtils.compare(
+	advance_commit_index({
+		node_committed_last: Start,
+		index_last_new_entry: Entry(LogIndex.(5)),
+		leader_commit_index: Entry(LogIndex.(100)),
+	}),
+	Entry(LogIndex.(5)),
+)
+expect TestUtils.compare(
+	advance_commit_index({
+		node_committed_last: Entry(LogIndex.(2)),
+		index_last_new_entry: Entry(LogIndex.(0)),
+		leader_commit_index: Entry(LogIndex.(5)),
+	}),
+	Entry(LogIndex.(2)),
+)
+
+candidate_log_is_at_least_up_to_date : {
+	last_log_entry_follower : LogPositionTerm,
+	last_log_entry_candidate : LogPositionTerm,
+} -> Bool
+candidate_log_is_at_least_up_to_date = |{ last_log_entry_follower, last_log_entry_candidate }| {
+	match (last_log_entry_follower, last_log_entry_candidate) {
+		(Start, _) => True
+		(Entry(_), Start) => False
+		(Entry(entry_follower), Entry(entry_candidate)) => {
+			match entry_follower.term.order_relative_to(entry_candidate.term) {
+				Before => True
+				Same => entry_candidate.index >= entry_follower.index
+				After => False
+			}
+		}
+	}
+}
+
+expect TestUtils.compare(
+	candidate_log_is_at_least_up_to_date({
+		last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(0) }),
+		last_log_entry_candidate: Start,
+	}),
+	False,
+)
+expect TestUtils.compare(
+	candidate_log_is_at_least_up_to_date({
+		last_log_entry_follower: Start,
+		last_log_entry_candidate: Start,
+	}),
+	True,
+)
+expect TestUtils.compare(
+	candidate_log_is_at_least_up_to_date({
+		last_log_entry_follower: Start,
+		last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(0) }),
+	}),
+	True,
+)
+expect TestUtils.compare(
+	candidate_log_is_at_least_up_to_date({
+		last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(1) }),
+		last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(1) }),
+	}),
+	True,
+)
+expect TestUtils.compare(
+	candidate_log_is_at_least_up_to_date({
+		last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(1) }),
+		last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(0) }),
+	}),
+	False,
+)
+expect TestUtils.compare(
+	candidate_log_is_at_least_up_to_date({
+		last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(1) }),
+		last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(2) }),
+	}),
+	True,
+)
+expect TestUtils.compare(
+	candidate_log_is_at_least_up_to_date({
+		last_log_entry_follower: Entry({ term: Term.(2), index: LogIndex.(0) }),
+		last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(0) }),
+	}),
+	False,
+)
+expect TestUtils.compare(
+	candidate_log_is_at_least_up_to_date({
+		last_log_entry_follower: Entry({ term: Term.(2), index: LogIndex.(0) }),
+		last_log_entry_candidate: Entry({ term: Term.(1), index: LogIndex.(1) }),
+	}),
+	False,
+)
+expect TestUtils.compare(
+	candidate_log_is_at_least_up_to_date({
+		last_log_entry_follower: Entry({ term: Term.(1), index: LogIndex.(2) }),
+		last_log_entry_candidate: Entry({ term: Term.(2), index: LogIndex.(1) }),
+	}),
+	True,
+)

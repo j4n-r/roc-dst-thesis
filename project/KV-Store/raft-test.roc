@@ -3,6 +3,7 @@ app [main!] { pf: platform "https://github.com/roc-lang/basic-cli/releases/downl
 import Raft exposing [
 	AppendEntriesReply,
 	AppendEntriesRequest,
+	Log,
 	LogIndex,
 	Node,
 	NodeId,
@@ -75,8 +76,8 @@ append_entries_cases = [
 	},
 	{
 		description: "Log found at prevLogIndex, no new log entries, nothing commited",
-		node: { ..node, term: Term.(1), log: [{ term: Term.(1), command: Put }] },
-		node_expected: { ..node, term: Term.(1), log: [{ term: Term.(1), command: Put }] },
+		node: { ..node, term: Term.(1), log: Log.([{ term: Term.(1), command: Put }]) },
+		node_expected: { ..node, term: Term.(1), log: Log.([{ term: Term.(1), command: Put }]) },
 		request: {
 			..append_entries_request,
 			term_leader: Term.(1),
@@ -86,16 +87,18 @@ append_entries_cases = [
 	},
 	{
 		description: "Log found at prevLogIndex + new log entries",
-		node: { ..node, term: Term.(1), log: [{ term: Term.(1), command: Put }] },
+		node: { ..node, term: Term.(1), log: Log.([{ term: Term.(1), command: Put }]) },
 		node_expected: {
 			..node,
 			term: Term.(1),
 			committed_last: Entry(LogIndex.(0)),
-			log: [
-				{ term: Term.(1), command: Put },
-				{ term: Term.(1), command: Get },
-				{ term: Term.(1), command: Delete },
-			],
+			log: Log.(
+				[
+					{ term: Term.(1), command: Put },
+					{ term: Term.(1), command: Get },
+					{ term: Term.(1), command: Delete },
+				],
+			),
 		},
 		request: {
 			..append_entries_request,
@@ -111,13 +114,13 @@ append_entries_cases = [
 		node: {
 			..node,
 			term: Term.(1),
-			log: [{ term: Term.(1), command: Put }, { term: Term.(1), command: Get }, { term: Term.(1), command: Delete }],
+			log: Log.([{ term: Term.(1), command: Put }, { term: Term.(1), command: Get }, { term: Term.(1), command: Delete }]),
 		},
 		node_expected: {
 			..node,
 			term: Term.(1),
 			committed_last: Start,
-			log: [{ term: Term.(1), command: Put }, { term: Term.(1), command: Get }, { term: Term.(1), command: Delete }],
+			log: Log.([{ term: Term.(1), command: Put }, { term: Term.(1), command: Get }, { term: Term.(1), command: Delete }]),
 		},
 		request: {
 			..append_entries_request,
@@ -129,12 +132,12 @@ append_entries_cases = [
 	},
 	{
 		description: "Log found at prevLogIndex + new log entries + new term",
-		node: { ..node, term: Term.(1), log: [{ term: Term.(1), command: Put }] },
+		node: { ..node, term: Term.(1), log: Log.([{ term: Term.(1), command: Put }]) },
 		node_expected: {
 			..node,
 			term: Term.(2),
 			committed_last: Entry(LogIndex.(0)),
-			log: [{ term: Term.(1), command: Put }, { term: Term.(2), command: Get }],
+			log: Log.([{ term: Term.(1), command: Put }, { term: Term.(2), command: Get }]),
 		},
 		request: {
 			..append_entries_request,
@@ -179,13 +182,13 @@ append_entries_cases = [
 			..node,
 			term: Term.(1),
 			committed_last: Entry(LogIndex.(0)),
-			log: [{ term: Term.(1), command: Put }],
+			log: Log.([{ term: Term.(1), command: Put }]),
 		},
 		node_expected: {
 			..node,
 			term: Term.(1),
 			committed_last: Entry(LogIndex.(0)),
-			log: [{ term: Term.(1), command: Put }],
+			log: Log.([{ term: Term.(1), command: Put }]),
 		},
 		request: {
 			..append_entries_request,
@@ -201,13 +204,13 @@ append_entries_cases = [
 			..node,
 			term: Term.(1),
 			committed_last: Start,
-			log: [{ term: Term.(1), command: Put }],
+			log: Log.([{ term: Term.(1), command: Put }]),
 		},
 		node_expected: {
 			..node,
 			term: Term.(2),
 			committed_last: Start,
-			log: [{ term: Term.(2), command: Get }],
+			log: Log.([{ term: Term.(2), command: Get }]),
 		},
 		request: {
 			..append_entries_request,
@@ -224,13 +227,13 @@ append_entries_cases = [
 			..node,
 			term: Term.(1),
 			committed_last: Start,
-			log: [{ term: Term.(1), command: Put }],
+			log: Log.([{ term: Term.(1), command: Put }]),
 		},
 		node_expected: {
 			..node,
 			term: Term.(1),
 			committed_last: Entry(LogIndex.(0)),
-			log: [{ term: Term.(1), command: Put }],
+			log: Log.([{ term: Term.(1), command: Put }]),
 		},
 		request: {
 			..append_entries_request,
@@ -246,7 +249,7 @@ run_raft_tests : () -> List(Result)
 run_raft_tests = || {
 	append_entries_cases.map(
 		|case| {
-			(node_got, reply_got) = Raft.process_request(case.node, AppendEntriesRequest(case.request))
+			{ node_updated: node_got, reply: reply_got } = Raft.process_request(case.node, AppendEntriesRequest(case.request))
 			{
 				case,
 				node_matches: node_got == case.node_expected,
