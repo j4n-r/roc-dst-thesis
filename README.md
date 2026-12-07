@@ -14,6 +14,8 @@ Everything below this line is LLM-generated.
 
 This repo contains most of the work for my bachelor thesis about deterministic simulation testing with roc.
 
+- [project/](project/): the author's hand-written Roc code for the thesis.
+  - [KV-Store/](project/KV-Store/): replicated key-value store built on Raft (on upstream basic-cli, to be run under the deterministic simulator).
 - [expose.typ](expose.typ): the one-page exposé (build commands at the top of the file; the university version needs `.env`, see `.env.example`; earlier long versions are in git history). [expose-public.pdf](expose-public.pdf) is the shareable build, without university, student ID or supervisor.
 - [notes/](notes/): the author's own notes. [notes/criteria.md](notes/criteria.md): evaluation criteria v1 (sources of nondeterminism, practices required of the app, simulator properties)
 - [llm-notes/](llm-notes/): notes written by AI agents (Amp), recording the author's decisions, reading and experiment results. See its README.
