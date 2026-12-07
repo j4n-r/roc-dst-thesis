@@ -189,10 +189,10 @@ Raft := [].{
 	}
 
 	AppendEntriesRequest : {
-		term_leader : Term,
-		id_leader : NodeId,
-		leader_log_previous_entry : LogPositionTerm,
-		leader_committed_last : LogPosition(LogIndex),
+		term : Term,
+		id : NodeId,
+		log_previous_entry : LogPositionTerm,
+		committed_last : LogPosition(LogIndex),
 		log_entries : List(LogEntry),
 	}
 
@@ -220,13 +220,13 @@ Raft := [].{
 	process_request = |node, request| {
 		result = match request {
 			AppendEntriesRequest(req) => {
-				if req.term_leader < node.term {
+				if req.term < node.term {
 					{ node_updated: node, reply: AppendEntriesReply({ term: node.term, log_prev_matched: False }) }
 				} else {
 					# update node term
-					node_updated = if (req.term_leader > node.term) { ..node, term: req.term_leader } else node
+					node_updated = if (req.term > node.term) { ..node, term: req.term } else node
 					# check if and where we have to add entries
-					match check_append_new_entries(node_updated.log, req.leader_log_previous_entry) {
+					match check_append_new_entries(node_updated.log, req.log_previous_entry) {
 						# update/append entries
 						Ok(leader_log_previous_entry) => {
 							# get the whole new log
@@ -242,7 +242,7 @@ Raft := [].{
 							index_committed_new = advance_commit_index({
 								node_committed_last: node_updated.committed_last,
 								index_last_new_entry,
-								leader_commit_index: req.leader_committed_last,
+								leader_commit_index: req.committed_last,
 							})
 							# return new node and the reply
 							{

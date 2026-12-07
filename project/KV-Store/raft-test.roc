@@ -34,11 +34,11 @@ node = Node.new()
 
 append_entries_request : AppendEntriesRequest
 append_entries_request = {
-	term_leader: Term.(1),
-	id_leader: NodeId.(1),
-	leader_log_previous_entry: Start,
+	term: Term.(1),
+	id: NodeId.(1),
+	log_previous_entry: Start,
 	log_entries: [],
-	leader_committed_last: Start,
+	committed_last: Start,
 }
 
 append_entries_cases : List(Case)
@@ -69,8 +69,8 @@ append_entries_cases = [
 		node_expected: { ..node, term: Term.(1) },
 		request: {
 			..append_entries_request,
-			term_leader: Term.(1),
-			leader_log_previous_entry: Entry({ index: LogIndex.(1), term: Term.(1) }),
+			term: Term.(1),
+			log_previous_entry: Entry({ index: LogIndex.(1), term: Term.(1) }),
 		},
 		reply_expected: { term: Term.(1), log_prev_matched: False },
 	},
@@ -80,8 +80,8 @@ append_entries_cases = [
 		node_expected: { ..node, term: Term.(1), log: Log.([{ term: Term.(1), command: Put }]) },
 		request: {
 			..append_entries_request,
-			term_leader: Term.(1),
-			leader_log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
+			term: Term.(1),
+			log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
 		},
 		reply_expected: { term: Term.(1), log_prev_matched: True },
 	},
@@ -102,9 +102,9 @@ append_entries_cases = [
 		},
 		request: {
 			..append_entries_request,
-			term_leader: Term.(1),
-			leader_committed_last: Entry(LogIndex.(0)),
-			leader_log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
+			term: Term.(1),
+			committed_last: Entry(LogIndex.(0)),
+			log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
 			log_entries: [{ term: Term.(1), command: Get }, { term: Term.(1), command: Delete }],
 		},
 		reply_expected: { term: Term.(1), log_prev_matched: True },
@@ -124,8 +124,8 @@ append_entries_cases = [
 		},
 		request: {
 			..append_entries_request,
-			term_leader: Term.(1),
-			leader_log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
+			term: Term.(1),
+			log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
 			log_entries: [{ term: Term.(1), command: Get }],
 		},
 		reply_expected: { term: Term.(1), log_prev_matched: True },
@@ -141,9 +141,9 @@ append_entries_cases = [
 		},
 		request: {
 			..append_entries_request,
-			term_leader: Term.(2),
-			leader_committed_last: Entry(LogIndex.(0)),
-			leader_log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
+			term: Term.(2),
+			committed_last: Entry(LogIndex.(0)),
+			log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
 			log_entries: [{ term: Term.(2), command: Get }],
 		},
 		reply_expected: { term: Term.(2), log_prev_matched: True },
@@ -154,8 +154,8 @@ append_entries_cases = [
 		node_expected: { ..node, term: Term.(1) },
 		request: {
 			..append_entries_request,
-			leader_committed_last: Start,
-			leader_log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
+			committed_last: Start,
+			log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
 			log_entries: [{ term: Term.(2), command: Get }],
 		},
 		reply_expected: { term: Term.(1), log_prev_matched: False },
@@ -169,9 +169,9 @@ append_entries_cases = [
 		node_expected: { ..node, committed_last: Start },
 		request: {
 			..append_entries_request,
-			term_leader: Term.(0),
-			leader_committed_last: Start,
-			leader_log_previous_entry: Start,
+			term: Term.(0),
+			committed_last: Start,
+			log_previous_entry: Start,
 			log_entries: [],
 		},
 		reply_expected: { term: Term.(0), log_prev_matched: True },
@@ -192,8 +192,8 @@ append_entries_cases = [
 		},
 		request: {
 			..append_entries_request,
-			leader_committed_last: Entry(LogIndex.(0)),
-			leader_log_previous_entry: Start,
+			committed_last: Entry(LogIndex.(0)),
+			log_previous_entry: Start,
 			log_entries: [{ term: Term.(1), command: Put }],
 		},
 		reply_expected: { term: Term.(1), log_prev_matched: True },
@@ -214,9 +214,9 @@ append_entries_cases = [
 		},
 		request: {
 			..append_entries_request,
-			term_leader: Term.(2),
-			leader_committed_last: Start,
-			leader_log_previous_entry: Start,
+			term: Term.(2),
+			committed_last: Start,
+			log_previous_entry: Start,
 			log_entries: [{ term: Term.(2), command: Get }],
 		},
 		reply_expected: { term: Term.(2), log_prev_matched: True },
@@ -237,8 +237,8 @@ append_entries_cases = [
 		},
 		request: {
 			..append_entries_request,
-			leader_committed_last: Entry(LogIndex.(0)),
-			leader_log_previous_entry: Start,
+			committed_last: Entry(LogIndex.(0)),
+			log_previous_entry: Start,
 			log_entries: [{ term: Term.(1), command: Put }],
 		},
 		reply_expected: { term: Term.(1), log_prev_matched: True },
