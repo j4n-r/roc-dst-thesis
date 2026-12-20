@@ -1,6 +1,25 @@
 import TestUtils
 
 Raft := [].{
+
+	log_entries_max : U64
+	log_entries_max = 10_000
+
+	append_batch_max : U64
+	append_batch_max = 64
+
+	apply_per_step_max : U64
+	apply_per_step_max = 64
+
+	pending_clients_max : U64
+	pending_clients_max = 256
+
+	Bytes : List(U8)
+	NodeId := U64.{
+		to_hash : _
+		is_eq : _
+		to_U64 = |NodeId.(a)| a
+	}
 	Term := U64.{
 		is_eq : _
 		is_lt = |Term.(a), Term.(b)| a < b
@@ -20,6 +39,7 @@ Raft := [].{
 	## Represents the log index across notes, so LogIndex.(2) should be the third log on all nodes
 	## which points to the actual log entry that the nodes thinks is the correct third one in the log
 	LogIndex := U64.{
+		to_hash : _
 		is_eq : _
 		is_lt = |LogIndex.(a), LogIndex.(b)| a < b
 		is_lte = |LogIndex.(a), LogIndex.(b)| a <= b
@@ -36,6 +56,98 @@ Raft := [].{
 		max : LogIndex, LogIndex -> LogIndex
 		max = |LogIndex.(a), LogIndex.(b)| if (a < b) LogIndex.(b) else LogIndex.(a)
 
+	}
+
+	## Node Config passed to run!
+	Config : {
+		id : NodeId,
+		random_seed : U32,
+		peers : List(NodeId),
+		timeout_heartbeat_ms : U64,
+		timeout_election_ms_min : U64,
+		timeout_election_ms_max : U64,
+	}
+
+	## Incoming messages by other nodes
+	Incoming(client_id) : [
+		Peer({ from : NodeId, data : Bytes }),
+		Client({ from : client_id, data : Bytes }),
+		Timeout,
+	]
+
+	## Functions the lib user has to implement
+	Effects(client_id, err) : {
+		## Receive an incoming messeage from another node
+		recv! : { timeout_ms : U64 } => Try(Incoming(client_id), err),
+
+		## Send a messeage to another node, the messages data is provided by the raft library
+		send_peer! : NodeId, Bytes => Try({}, err),
+
+		## Send a message back to a client
+		send_client! : client_id, ClientReply => Try({}, err),
+
+		## Time.now() in ms
+		now_ms! : () => U64,
+
+		log! : Str => {},
+	}
+
+	ClientReply : [
+		Applied(Bytes),
+		NotLeader([Unknown, Leader(NodeId)]),
+	]
+
+	run! : Config, Effects(client_id, err), storage => Try({}, err) where [storage.apply : storage, Bytes -> (storage, Bytes)]
+	run! = |
+		config,
+		{
+			recv!,
+			send_peer!,
+			send_client!,
+			now_ms!,
+			log!,
+		},
+		storage,
+	| {
+		Ok({})
+	}
+
+	LeaderState : {
+		index_next : Dict(NodeId, LogIndex),
+		index_match : Dict(NodeId, LogPosition(LogIndex)),
+
+	}
+
+	Node := {
+		# persistent state on all servers
+		term : Term,
+		voted_for : [NotVoted, Voted(NodeId)],
+		log : Log,
+
+		# volatile state on all servers
+		committed_last : LogPosition(LogIndex), # highest log entry index known to be commited
+		applied_last : LogPosition(LogIndex), # highest log entry applied to the state machine
+
+		role : [Follower({ leader : [Unknown, Known(NodeId)] }), Candidate({ votes_received : Set(NodeId) }), Leader(LeaderState)],
+		# volatile state on leaders (reinitialized after election)
+		# this goes into the leader state but the List(LogIndex) is wrong
+		# index_next ?: List(LogIndex), # index of the next log entry to send to each server (init at 0)
+		# index_match ?: List(LogIndex), # index of the highest log entry know to be replicated on each server (init at 0)
+
+	}.{
+		is_eq : _
+
+		new : () -> Node
+		new = || {
+			{
+				term: Term.(0),
+				committed_last: Start,
+				applied_last: Start,
+				log: Log.([]),
+				role: Follower({ leader: Unknown }),
+				voted_for: NotVoted,
+			}
+		}
 	}
 
 	## A list of log entries which is anchored in LogIndex.(0)
@@ -117,19 +229,14 @@ Raft := [].{
 			assert(index <= entries.len(), || "entries_from: index is higher then the log  len")
 			entries.drop_first(index)
 		}
-		expect Log.([{ term: Term.(1), command: Put }, { term: Term.(2), command: Get }])
-			.entries_from(LogIndex.(1)) == [{ term: Term.(2), command: Get }]
-		expect Log.([{ term: Term.(1), command: Put }, { term: Term.(2), command: Get }])
+		expect Log.([{ term: Term.(1), data: Command([1]) }, { term: Term.(2), data: Command([2]) }])
+			.entries_from(LogIndex.(1)) == [{ term: Term.(2), data: Command([2]) }]
+		expect Log.([{ term: Term.(1), data: Command([1]) }, { term: Term.(2), data: Command([2]) }])
 			.entries_from(LogIndex.(0)) == [
-			{ term: Term.(1), command: Put },
-			{ term: Term.(2), command: Get },
+			{ term: Term.(1), data: Command([1]) },
+			{ term: Term.(2), data: Command([2]) },
 		]
 
-	}
-
-	NodeId := U64.{
-		is_eq : _
-		to_U64 = |NodeId.(a)| a
 	}
 
 	LogPosition(payload) := [Start, Entry(payload)].{
@@ -149,43 +256,12 @@ Raft := [].{
 		max = |a, b| if (a.is_at_most_as_high_as(b)) b else a
 	}
 	LogPositionTerm : LogPosition({ term : Term, index : LogIndex })
-	Command : [Get, Put, Delete]
+	# Command : [Get(Bytes), Put({ key : Bytes, value : Bytes }), Delete(Bytes)]
 
+	EntryPayload : [NoOp, Command(Bytes)]
 	LogEntry : {
 		term : Term,
-		command : Command,
-	}
-
-	Node := {
-		# persistent state on all servers
-		term : Term,
-		voted_for : [NotVoted, Voted(NodeId)],
-		log : Log,
-
-		# volatile state on all servers
-		committed_last : LogPosition(LogIndex), # highest log entry index known to be commited
-		applied_last : LogPosition(LogIndex), # highest log entry applied to the state machine
-
-		role : [Follower, Candidate, Leader],
-		# volatile state on leaders (reinitialized after election)
-		# this goes into the leader state but the List(LogIndex) is wrong
-		# index_next ?: List(LogIndex), # index of the next log entry to send to each server (init at 0)
-		# index_match ?: List(LogIndex), # index of the highest log entry know to be replicated on each server (init at 0)
-
-	}.{
-		is_eq : _
-
-		new : () -> Node
-		new = || {
-			{
-				term: Term.(0),
-				committed_last: Start,
-				applied_last: Start,
-				log: Log.([]),
-				role: Follower,
-				voted_for: NotVoted,
-			}
-		}
+		data : EntryPayload,
 	}
 
 	AppendEntriesRequest : {
@@ -199,7 +275,10 @@ Raft := [].{
 	AppendEntriesReply : {
 		term : Term, # current term of the node for leader to update itself
 		log_prev_matched : Bool, # true if follower contained entry matching prev_log_index and prev_log_term
+		match_index : LogPosition(LogIndex),
 	}
+
+	Request : [AppendEntriesRequest(AppendEntriesRequest), VoteRequest(VoteRequest)]
 
 	VoteRequest : {
 		term_candidate : Term,
@@ -212,20 +291,20 @@ Raft := [].{
 		vote_granted : Bool,
 	}
 
-	Request : [AppendEntriesRequest(AppendEntriesRequest), VoteRequest(VoteRequest)]
-
 	Reply : [AppendEntriesReply(AppendEntriesReply), VoteReply(VoteReply)]
+
+	PeerMessage : [Req(Request), Rep(Reply)]
 
 	process_request : Node, Request -> { node_updated : Node, reply : Reply }
 	process_request = |node, request| {
 		result = match request {
 			AppendEntriesRequest(req) => {
+				node_stepped = step_down_if_higher_term(node, req.term)
 				if req.term < node.term {
-					{ node_updated: node, reply: AppendEntriesReply({ term: node.term, log_prev_matched: False }) }
+					{ node_updated: node_stepped, reply: AppendEntriesReply({ term: node.term, log_prev_matched: False, match_index: Start }) }
 				} else {
-					# update node term
-					node_updated = if (req.term > node.term) { ..node, term: req.term } else node
 					# check if and where we have to add entries
+					node_updated = { ..node_stepped, role: Follower({ leader: Known(req.id) }) }
 					match check_append_new_entries(node_updated.log, req.log_previous_entry) {
 						# update/append entries
 						Ok(leader_log_previous_entry) => {
@@ -251,26 +330,47 @@ Raft := [].{
 									log: node_log_new,
 									committed_last: index_committed_new,
 								},
-								reply: AppendEntriesReply({ term: node_updated.term, log_prev_matched: True }),
+								reply: AppendEntriesReply({ term: node_updated.term, log_prev_matched: True, match_index: index_last_new_entry }),
 							}
 						}
 						# don't append anything
 						Err(PreviousEntryMismatch) => {
 							node_updated,
-							reply: AppendEntriesReply({ term: node_updated.term, log_prev_matched: False }),
+							reply: AppendEntriesReply({ term: node_updated.term, log_prev_matched: False, match_index: Start }),
 						}
 					}
 				}
 			}
 			VoteRequest(req) => {
+				node_updated = step_down_if_higher_term(node, req.term_candidate)
 				if req.term_candidate < node.term {
-					{ node_updated: node, reply: VoteReply({ term: node.term, vote_granted: False }) }
+					{ node_updated, reply: VoteReply({ term: node.term, vote_granted: False }) }
 				} else {
-					candidate_is_up_to_date = candidate_log_is_at_least_up_to_date({
-						last_log_entry_follower: node.log.last_position(),
-						last_log_entry_candidate: req.log_entry_last,
-					})
-					{ node_updated: node, reply: VoteReply({ term: node.term, vote_granted: candidate_is_up_to_date }) }
+					can_vote = match node_updated.voted_for {
+						NotVoted => True
+						Voted(id) => id == req.id_candidate
+					}
+
+					vote_granted = if can_vote {
+						candidate_log_is_at_least_up_to_date({
+							last_log_entry_follower: node_updated.log.last_position(),
+							last_log_entry_candidate: req.log_entry_last,
+						})
+					} else {
+						False
+					}
+
+					if vote_granted {
+						{
+							node_updated: { ..node_updated, voted_for: Voted(req.id_candidate) },
+							reply: VoteReply({ term: node_updated.term, vote_granted: True }),
+						}
+					} else {
+						{
+							node_updated,
+							reply: VoteReply({ term: node_updated.term, vote_granted: False }),
+						}
+					}
 				}
 			}
 		}
@@ -297,6 +397,11 @@ assert_step = |{ node_old, node_new }| {
 		node_new.committed_last.is_at_most_as_high_as(last_log_entry),
 		|| "The committed index is higher then the log length${debug_str()}",
 	)
+	assert(
+		node_new.applied_last.is_at_most_as_high_as(node_new.committed_last),
+		|| \\ The last applied index: ${Str.inspect(node_new.applied_last)} is higher then the last
+			\\ committed index: ${Str.inspect(node_new.committed_last)}
+	)
 
 	assert(node_old.term <= node_new.term, || "Old term is higher then then the new one${debug_str()}")
 
@@ -308,6 +413,15 @@ assert_step = |{ node_old, node_new }| {
 
 assert : Bool, (() -> Str) -> {}
 assert = |ok, message| if (ok) {} else crash message()
+
+step_down_if_higher_term : Node, Term -> Node
+step_down_if_higher_term = |node, incoming_term| {
+	if incoming_term > node.term {
+		{ ..node, term: incoming_term, role: Follower({ leader: Unknown }), voted_for: NotVoted }
+	} else {
+		node
+	}
+}
 
 ## Check if we should append new entries
 ## Returns the index of the leaders previous entry
@@ -328,27 +442,27 @@ check_append_new_entries = |log, leader_log_previous_entry| match leader_log_pre
 	}
 }
 expect TestUtils.compare(
-	check_append_new_entries(Log.([{ term: Term.(1), command: Put }]), Start),
+	check_append_new_entries(Log.([{ term: Term.(1), data: Command([1]) }]), Start),
 	Ok(Start),
 )
 expect TestUtils.compare(check_append_new_entries(Log.([]), Start), Ok(Start))
 expect TestUtils.compare(
 	check_append_new_entries(
-		Log.([{ term: Term.(1), command: Put }]),
+		Log.([{ term: Term.(1), data: Command([1]) }]),
 		Entry({ term: Term.(1), index: LogIndex.(0) }),
 	),
 	Ok(Entry(LogIndex.(0))),
 )
 expect TestUtils.compare(
 	check_append_new_entries(
-		Log.([{ term: Term.(1), command: Put }]),
+		Log.([{ term: Term.(1), data: Command([1]) }]),
 		Entry({ term: Term.(1), index: LogIndex.(1) }),
 	),
 	Err(PreviousEntryMismatch),
 )
 expect TestUtils.compare(
 	check_append_new_entries(
-		Log.([{ term: Term.(1), command: Put }]),
+		Log.([{ term: Term.(1), data: Command([1]) }]),
 		Entry({ term: Term.(2), index: LogIndex.(0) }),
 	),
 	Err(PreviousEntryMismatch),
@@ -399,27 +513,27 @@ add_entries = |{ node_log, leader_log_previous_entry, incoming }| {
 
 expect TestUtils.compare(
 	add_entries({
-		node_log: Log.([{ term: Term.(1), command: Get }, { term: Term.(1), command: Put }]),
+		node_log: Log.([{ term: Term.(1), data: Command([2]) }, { term: Term.(1), data: Command([1]) }]),
 		leader_log_previous_entry: Start,
-		incoming: [{ term: Term.(1), command: Get }],
+		incoming: [{ term: Term.(1), data: Command([2]) }],
 	}),
-	Log.([{ term: Term.(1), command: Get }, { term: Term.(1), command: Put }]),
+	Log.([{ term: Term.(1), data: Command([2]) }, { term: Term.(1), data: Command([1]) }]),
 )
 expect TestUtils.compare(
 	add_entries({
 		node_log: Log.([]),
 		leader_log_previous_entry: Start,
-		incoming: [{ term: Term.(1), command: Get }],
+		incoming: [{ term: Term.(1), data: Command([2]) }],
 	}),
-	Log.([{ term: Term.(1), command: Get }]),
+	Log.([{ term: Term.(1), data: Command([2]) }]),
 )
 expect TestUtils.compare(
 	add_entries({
-		node_log: Log.([{ term: Term.(1), command: Get }]),
+		node_log: Log.([{ term: Term.(1), data: Command([2]) }]),
 		leader_log_previous_entry: Entry(LogIndex.(0)),
-		incoming: [{ term: Term.(1), command: Put }],
+		incoming: [{ term: Term.(1), data: Command([1]) }],
 	}),
-	Log.([{ term: Term.(1), command: Get }, { term: Term.(1), command: Put }]),
+	Log.([{ term: Term.(1), data: Command([2]) }, { term: Term.(1), data: Command([1]) }]),
 )
 expect TestUtils.compare(
 	add_entries({
