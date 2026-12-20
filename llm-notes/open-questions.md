@@ -1,6 +1,6 @@
 # Open questions
 
-Last reviewed 2026-11-16.
+Last reviewed 2026-12-20.
 
 ## For the Roc community
 - Is running several app instances in one process (each `roc_main` on its own thread, never
@@ -16,12 +16,9 @@ Last reviewed 2026-11-16.
   type gives the set of possible tags; the contract says which ones occur when, plus what the type
   doesn't show (short reads, delays, partial writes). An error such as `ConnectionReset` must allow
   both "delivered" and "not delivered".
-- **Fault model:** delay, loss, partitions, partial reads, resets; clock skew optional? Inputs so
-  far: a crashed node keeps every write the OS accepted, since basic-cli never fsyncs; power loss
-  is out of scope ([findings.md](findings.md), disk writes). Out of memory exits the process, so
-  it is one more cause of a crash.
-- **Disk in the subset?** Raft must persist the term, the vote and the log, so `File` or `Path`
-  is probably in. Then the sim needs a file system per node and a rule for what survives a crash.
+- **Fault model:** delay, loss, partitions, partial reads, resets, crash-stop; clock skew optional?
+  Out of memory exits the process, so it is one more cause of a crash. Disk faults are out of scope
+  since persistence is out of the prototype subset (2026-12-20).
 - **DNS:** do nodes connect by IP address, or does the sim have to model name resolution in
   `Tcp.connect!`?
 - **Trace format:** JSON lines of every effect and stdout line ([design.md](design.md),
@@ -41,6 +38,10 @@ Last reviewed 2026-11-16.
   AI-assisted?). No answer recorded yet.
 
 ## Settled
+- **Disk in the subset (2026-12-20):** no, out of scope for the prototype. Raft log and KV state
+  stay in-memory only (fault model covers network faults and crash-stop/OOM, not crash-and-restart
+  from disk). `basic-cli`'s lack of `fsync` ([findings.md](findings.md), disk writes) remains an
+  RQ3/discussion finding.
 - **Select-like function in basic-cli (`Tcp.wait_any!`):** no. New primitives in basic-cli-dst
   would break deletions-only, so the app couldn't build against upstream basic-cli
   ([design.md](design.md), Concurrency, 2026-11-11). The app uses one-way messages and

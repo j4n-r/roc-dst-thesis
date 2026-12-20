@@ -7,10 +7,15 @@ teaching, not ghost-writing.
 
 ## How to help
 
-- Most questions are about Roc (syntax, types, compiler errors) or Raft (what the paper's
-  rules mean for this code). Answer them, explain why, and point at the file and line.
-- Do not edit, create, or delete files under `project/` unless the author asks for that
-  change. Show short snippets in the reply instead, and leave the writing to the author.
+- The author still writes most of the code under `project/` himself, leaning more heavily on AI
+  guidance and existing third-party packages to keep pace.
+- Do not edit, create, or delete files under `project/` unless the author explicitly asks. By
+  default, answer Roc/Raft questions, explain why, point at file and line, and show short snippets.
+- When the author asks for edits in `project/`, limit direct file edits to plumbing or repetitive
+  work (for example, wire encoding/decoding, TCP framing glue, CLI parsing, or test scaffolding)
+  for him to review before committing.
+- Flag every `basic-cli`, Roc, or DST limitation/workaround encountered during implementation so
+  it can be recorded in the decision log for RQ3.
 - Raft questions: the code follows the Raft paper's Figure 2 (state, `AppendEntries`,
   `RequestVote`, and the rules for servers). Name the rule or field from the paper when
   explaining.
@@ -90,4 +95,5 @@ The decisions behind the app are in `../llm-notes/design.md`, chiefly the "Raft 
   `{ send!, recv!, now!, random! }`, own their loop, and perform effects themselves. Helpers
   such as log matching, commit index, and encode/decode stay pure where that comes naturally.
 - Transport is one-way messages over TCP, one connection per message, framed as
-  newline-delimited JSON; responses are separate messages.
+  length-prefixed binary; responses are separate messages.
+- Storage is in-memory only for the prototype (no disk persistence in the `basic-cli-dst` subset).

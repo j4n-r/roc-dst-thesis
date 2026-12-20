@@ -92,8 +92,10 @@ only to prove the mechanism (deletion-only trim, subset-only host), not to decid
 Adding a function back later means restoring deleted lines and implementing it in the sim host.
 
 Working assumption: TCP (listen, accept, connect, read_*, write; close happens on last release), sleep, Utc and
-Monotonic time, stdout/stderr, args/env, random seed. Out: filesystem, HTTP (client-only in
-basic-cli and goes through hyper rather than `Tcp`), Cmd, Sqlite, Tty, …
+Monotonic time, stdout/stderr, args/env, random seed. Out: filesystem (`File`/`Path` — **decided
+2026-12-20**: prototype Raft log and KV state stay in-memory only, trading crash-and-restart disk
+recovery for scope; `basic-cli` lacks `fsync` anyway, see [findings.md](findings.md)), HTTP
+(client-only in basic-cli and goes through hyper rather than `Tcp`), Cmd, Sqlite, Tty, …
 
 ## Sim host
 
@@ -206,9 +208,10 @@ subset only. Then run the unchanged app in the sim.
   can take an effectful function (`Str => {}`) as an argument and call it, and it runs in the
   sim. This was tested with a local module. That a *package* works the same way is inferred.
 - Later, the Raft modules become a general Raft package.
-- **Transport:** one-way messages, one TCP connection per message, framed as newline-delimited
-  JSON. basic-cli has no select, so request/response over blocking reads could deadlock.
-  Responses are separate messages.
+- **Transport (framing changed 2026-12-07):** one-way messages, one TCP connection per message,
+  framed as length-prefixed binary (not JSON, so byte keys/values and bounded frame lengths work
+  directly without escaping). basic-cli has no select, so request/response over blocking reads
+  could deadlock. Responses are separate messages.
 - **Main loop:** `accept!` with a timeout, so election and heartbeat timers fire while waiting for
   messages (basic-cli has no select). This shapes the app, not the sim. The KV store doesn't block Raft:
   client requests become log appends, and replies are sent once the entry commits.
@@ -226,22 +229,15 @@ subset only. Then run the unchanged app in the sim.
   call and return times from the sim's virtual clock and no timeout, so the verdict depends only
   on the trace. Operations with an unknown outcome get a return time of ∞, as in etcd's
   robustness tests. Knossos (JVM start per seed, much slower) and Elle (transactions) don't fit.
-  **If there's time**, the author writes his own checker to learn the algorithm (Herlihy & Wing,
-  Wing & Gong) and runs it against Porcupine on the same traces as a differential check.
-  Porcupine stays the one the evaluation relies on. Open first: where client timestamps come
+  Porcupine stays the only linearizability checker (custom checker and Jepsen dropped 2026-12-20
+  for schedule). Open first: where client timestamps come
   from (KV clients as sim nodes or in the host, [open-questions.md](open-questions.md)).
   Research: thread T-01a1ee2d-5420-713b-b897-325307d8d046.
 - **Overnight:** one process per seed (isolates crashes), with only failing seeds recorded:
   `seq 1 N | parallel -j16 '... || echo {} >> failing-seeds.txt'`. A seed *is* the
   recording; replay with `--seed N --trace`.
-- **Idea for the end (2026-11-09), not planned:** test the KV store on the real host with
-  Jepsen (open source, github.com/jepsen-io/jepsen) and see whether it finds bugs the
-  simulation missed. Jepsen is black-box: real processes, real faults such as partitions and
-  kills, and Knossos/Elle check the client histories. A Jepsen bug the sim missed would be
-  evidence of a gap in the fault model or the checker; Jepsen finding nothing is weak evidence
-  for the sim. Compare [Jepsen: etcd 3.4.3](https://jepsen.io/analyses/etcd-3.4.3) (C39KVHRX).
-  Needs a Clojure test harness (client, nemesis) and a cluster of VMs or containers, so only if
-  there's time left.
+- **Dropped for schedule (2026-12-20):** Jepsen black-box check on the real host and a hand-written
+  linearizability checker. Keep as future work in Ch. 7/8 if mentioned at all.
 
 ## Code style (app)
 
