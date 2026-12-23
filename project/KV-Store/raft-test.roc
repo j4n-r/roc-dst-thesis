@@ -59,14 +59,14 @@ append_entries_cases = [
 			term: Term.(2),
 		},
 		request: append_entries_request,
-		reply_expected: { term: Term.(2), log_prev_matched: False, match_index: Start },
+		reply_expected: { term: Term.(2), log_prev_matched: False, index_match: Start },
 	},
 	{
 		description: "Empty Log + LogStart, leader has higher term",
 		node: node,
 		node_expected: { ..node, term: Term.(1), role: leader_follower },
 		request: append_entries_request,
-		reply_expected: { term: Term.(1), log_prev_matched: True, match_index: Start },
+		reply_expected: { term: Term.(1), log_prev_matched: True, index_match: Start },
 	},
 	{
 		description: "Reply false if log doesn’t contain an entry at prevLogIndex (§5.3)",
@@ -77,7 +77,7 @@ append_entries_cases = [
 			term: Term.(1),
 			log_previous_entry: Entry({ index: LogIndex.(1), term: Term.(1) }),
 		},
-		reply_expected: { term: Term.(1), log_prev_matched: False, match_index: Start },
+		reply_expected: { term: Term.(1), log_prev_matched: False, index_match: Start },
 	},
 	{
 		description: "Log found at prevLogIndex, no new log entries, nothing commited",
@@ -88,7 +88,7 @@ append_entries_cases = [
 			term: Term.(1),
 			log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
 		},
-		reply_expected: { term: Term.(1), log_prev_matched: True, match_index: Entry(LogIndex.(0)) },
+		reply_expected: { term: Term.(1), log_prev_matched: True, index_match: Entry(LogIndex.(0)) },
 	},
 	{
 		description: "Log found at prevLogIndex + new log entries",
@@ -113,7 +113,7 @@ append_entries_cases = [
 			log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
 			log_entries: [{ term: Term.(1), data: Command([2]) }, { term: Term.(1), data: Command([3]) }],
 		},
-		reply_expected: { term: Term.(1), log_prev_matched: True, match_index: Entry(LogIndex.(2)) },
+		reply_expected: { term: Term.(1), log_prev_matched: True, index_match: Entry(LogIndex.(2)) },
 	},
 	{
 		description: "Log found at prevLogIndex + new log entries, node has more then which are send",
@@ -135,7 +135,7 @@ append_entries_cases = [
 			log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
 			log_entries: [{ term: Term.(1), data: Command([2]) }],
 		},
-		reply_expected: { term: Term.(1), log_prev_matched: True, match_index: Entry(LogIndex.(1)) },
+		reply_expected: { term: Term.(1), log_prev_matched: True, index_match: Entry(LogIndex.(1)) },
 	},
 	{
 		description: "Log found at prevLogIndex + new log entries + new term",
@@ -154,7 +154,7 @@ append_entries_cases = [
 			log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
 			log_entries: [{ term: Term.(2), data: Command([2]) }],
 		},
-		reply_expected: { term: Term.(2), log_prev_matched: True, match_index: Entry(LogIndex.(1)) },
+		reply_expected: { term: Term.(2), log_prev_matched: True, index_match: Entry(LogIndex.(1)) },
 	},
 	{
 		description: "Node: Start: Leader: NothingCommitted, AppendEntries: Log has entries",
@@ -166,7 +166,7 @@ append_entries_cases = [
 			log_previous_entry: Entry({ index: LogIndex.(0), term: Term.(1) }),
 			log_entries: [{ term: Term.(2), data: Command([2]) }],
 		},
-		reply_expected: { term: Term.(1), log_prev_matched: False, match_index: Start },
+		reply_expected: { term: Term.(1), log_prev_matched: False, index_match: Start },
 	},
 	{
 		description: "Node: Start: Leader: NothingCommitted, AppendEntries: Log empty",
@@ -182,7 +182,7 @@ append_entries_cases = [
 			log_previous_entry: Start,
 			log_entries: [],
 		},
-		reply_expected: { term: Term.(0), log_prev_matched: True, match_index: Start },
+		reply_expected: { term: Term.(0), log_prev_matched: True, index_match: Start },
 	},
 	{
 		description: "Leader sends duplicate log",
@@ -205,7 +205,7 @@ append_entries_cases = [
 			log_previous_entry: Start,
 			log_entries: [{ term: Term.(1), data: Command([1]) }],
 		},
-		reply_expected: { term: Term.(1), log_prev_matched: True, match_index: Entry(LogIndex.(0)) },
+		reply_expected: { term: Term.(1), log_prev_matched: True, index_match: Entry(LogIndex.(0)) },
 	},
 	{
 		description: "Leader sends conflicting log entry with LogStart",
@@ -229,7 +229,7 @@ append_entries_cases = [
 			log_previous_entry: Start,
 			log_entries: [{ term: Term.(2), data: Command([2]) }],
 		},
-		reply_expected: { term: Term.(2), log_prev_matched: True, match_index: Entry(LogIndex.(0)) },
+		reply_expected: { term: Term.(2), log_prev_matched: True, index_match: Entry(LogIndex.(0)) },
 	},
 	{
 		description: "Duplicate log but but nothing committed",
@@ -252,7 +252,7 @@ append_entries_cases = [
 			log_previous_entry: Start,
 			log_entries: [{ term: Term.(1), data: Command([1]) }],
 		},
-		reply_expected: { term: Term.(1), log_prev_matched: True, match_index: Entry(LogIndex.(0)) },
+		reply_expected: { term: Term.(1), log_prev_matched: True, index_match: Entry(LogIndex.(0)) },
 	},
 ]
 

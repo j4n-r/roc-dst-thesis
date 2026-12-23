@@ -27,6 +27,8 @@ Raft := [].{
 		is_gt = |Term.(a), Term.(b)| a > b
 		is_gte = |Term.(a), Term.(b)| a >= b
 		to_u64 = |Term.(a)| a
+		increment_by : Term, U64 -> Term
+		increment_by = |Term.(a), increment| Term.(a + increment)
 		order_relative_to : Term, Term -> [Before, Same, After]
 		order_relative_to = |Term.(a), Term.(b)| a.order_relative_to(b)
 
@@ -275,7 +277,7 @@ Raft := [].{
 	AppendEntriesReply : {
 		term : Term, # current term of the node for leader to update itself
 		log_prev_matched : Bool, # true if follower contained entry matching prev_log_index and prev_log_term
-		match_index : LogPosition(LogIndex),
+		index_match : LogPosition(LogIndex),
 	}
 
 	Request : [AppendEntriesRequest(AppendEntriesRequest), VoteRequest(VoteRequest)]
@@ -301,7 +303,7 @@ Raft := [].{
 			AppendEntriesRequest(req) => {
 				node_stepped = step_down_if_higher_term(node, req.term)
 				if req.term < node.term {
-					{ node_updated: node_stepped, reply: AppendEntriesReply({ term: node.term, log_prev_matched: False, match_index: Start }) }
+					{ node_updated: node_stepped, reply: AppendEntriesReply({ term: node.term, log_prev_matched: False, index_match: Start }) }
 				} else {
 					# check if and where we have to add entries
 					node_updated = { ..node_stepped, role: Follower({ leader: Known(req.id) }) }
@@ -330,13 +332,13 @@ Raft := [].{
 									log: node_log_new,
 									committed_last: index_committed_new,
 								},
-								reply: AppendEntriesReply({ term: node_updated.term, log_prev_matched: True, match_index: index_last_new_entry }),
+								reply: AppendEntriesReply({ term: node_updated.term, log_prev_matched: True, index_match: index_last_new_entry }),
 							}
 						}
 						# don't append anything
 						Err(PreviousEntryMismatch) => {
 							node_updated,
-							reply: AppendEntriesReply({ term: node_updated.term, log_prev_matched: False, match_index: Start }),
+							reply: AppendEntriesReply({ term: node_updated.term, log_prev_matched: False, index_match: Start }),
 						}
 					}
 				}
@@ -376,6 +378,50 @@ Raft := [].{
 		}
 		assert_step({ node_old: node, node_new: result.node_updated })
 		result
+	}
+
+	process_reply : Node, { self : NodeId, from : NodeId, reply : Reply, peers : List(NodeId) } -> Node
+	process_reply = |node, { self, from, reply, peers }| {
+		assert(peers.contains(from), || "Peers do not include the sender")
+		reply_term = match reply {
+			AppendEntriesReply(r) => r.term
+			VoteReply(r) => r.term
+		}
+		node_updated = match reply_term.order_relative_to(node.term) {
+			Before => node
+			After => step_down_if_higher_term(node, reply_term)
+			Same => {
+				match (node.role, reply) {
+					(Candidate({ votes_received }), VoteReply(vote_reply)) => {
+						if vote_reply.vote_granted {
+							current_votes = votes_received.insert(from)
+							if current_votes.len() * 2 > peers.len() + 1 {
+								become_leader(node, peers, self)
+							} else {
+								{ ..node, role: Candidate({ votes_received: current_votes }) }
+							}
+						} else {
+							node
+						}
+					}
+					(Leader(leader_state), AppendEntriesReply(ae_reply)) => {
+						if ae_reply.log_prev_matched {
+							{
+								..node,
+								role: Leader(
+									{ index_match: leader_state.index_match.insert(from, ae_reply.index_match), index_next: leader_state.index_next }, # FIX
+								),
+							}
+						} else {
+							node
+						}
+					}
+					_ => node
+				}
+			}
+		}
+		assert_step({ node_new: node_updated, node_old: node })
+		node_updated
 	}
 }
 
@@ -420,6 +466,52 @@ step_down_if_higher_term = |node, incoming_term| {
 		{ ..node, term: incoming_term, role: Follower({ leader: Unknown }), voted_for: NotVoted }
 	} else {
 		node
+	}
+}
+
+become_leader : Node, List(NodeId), NodeId -> Node
+become_leader = |node, peers, id_self| {
+	match node.voted_for {
+		NotVoted => assert(False, || "You should've voted for youself before you become leader")
+		Voted(id) => assert(id == id_self, || "You cannot become leader if you voted for one of your peers")
+	}
+	assert(
+		match node.role {
+			Candidate(_) => True
+			_ => False
+		},
+		|| "Node has to be a candidate to become a leader",
+	)
+	{
+		..node,
+		role: Leader({
+			index_next: Dict.from_list(peers.map(|peer| (peer, LogIndex.(node.log.len())))),
+			index_match: Dict.from_list(peers.map(|peer| (peer, Start))),
+		}),
+	}
+}
+
+# advance_leader_commit_index :
+
+start_election : Node, NodeId -> { node_updated : Node, request : VoteRequest }
+start_election = |node, id_self| {
+	assert(
+		match node.role {
+			Leader(_) => False
+			_ => True
+		},
+		|| "A leader is not allowerd to start an election",
+	)
+	new_term = node.term.increment_by(1)
+	node_updated = { ..node, term: new_term, voted_for: Voted(id_self), role: Candidate({ votes_received: Set.single(id_self) }) }
+	assert_step({ node_old: node, node_new: node_updated })
+	{
+		node_updated,
+		request: {
+			term_candidate: new_term,
+			id_candidate: id_self,
+			log_entry_last: node.log.last_position(),
+		},
 	}
 }
 
