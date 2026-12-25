@@ -250,6 +250,12 @@ Raft := [].{
 			(Entry(_), Start) => False
 			(Entry(index_a), Entry(index_b)) => if (index_a <= index_b) True else False
 		}
+		next_after : LogPosition -> LogIndex
+		next_after = |current| match current {
+			Start => LogIndex.(0)
+			Entry(index) => index.advance_by(1)
+
+		}
 
 		min : LogPosition(LogIndex), LogPosition(LogIndex) -> LogPosition(LogIndex)
 		min = |a, b| if (a.is_at_most_as_high_as(b)) a else b
@@ -490,8 +496,6 @@ become_leader = |node, peers, id_self| {
 		}),
 	}
 }
-
-# advance_leader_commit_index :
 
 start_election : Node, NodeId -> { node_updated : Node, request : VoteRequest }
 start_election = |node, id_self| {
